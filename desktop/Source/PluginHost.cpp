@@ -144,7 +144,8 @@ void PluginSlot::prepare(const double newSampleRate, const int maxBlockSize)
 void PluginSlot::process(
     juce::AudioBuffer<float>& buffer,
     const int startSample,
-    const int numSamples
+    const int numSamples,
+    const juce::MidiBuffer* extraMidi
 ) noexcept
 {
     if (! loaded.load() || bypassed.load())
@@ -200,6 +201,9 @@ void PluginSlot::process(
 
         if (role == Role::instrument)
             midiCollector.removeNextBlockOfMessages(midiScratch, count);
+
+        if (role == Role::instrument && extraMidi != nullptr)
+            midiScratch.addEvents(*extraMidi, done, count, -done);
 
         plugin->processBlock(view, midiScratch);
 

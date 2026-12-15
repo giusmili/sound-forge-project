@@ -2,6 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "MidiClip.h"
 #include "PluginHost.h"
 #include "TrackEffects.h"
 
@@ -21,6 +22,14 @@ public:
     void getNextAudioBlock(
         const juce::AudioSourceChannelInfo& bufferToFill
     ) override;
+
+    // Called by the engine before every block with the project transport.
+    void syncToProjectPosition(double projectPositionSeconds, bool projectPlaying);
+
+    // The MIDI clip played by this track (null when the track is empty).
+    void setClip(std::shared_ptr<const MidiClip> newClip);
+    [[nodiscard]] std::shared_ptr<const MidiClip> getClip() const;
+    [[nodiscard]] double getProjectEndSeconds() const;
 
     void noteOn(int midiNote, float velocity);
     void noteOff(int midiNote);
@@ -94,9 +103,27 @@ private:
         float tailOff = 0.0f;
     };
 
+    void collectSequenceEvents(int numSamples);
+    void releaseSequenceNotes();
+
     juce::String name;
     juce::Synthesiser synthesiser;
     juce::MidiBuffer emptyMidiBuffer;
+
+    mutable juce::SpinLock clipLock;
+    std::shared_ptr<const MidiClip> clip;
+
+    // Audio thread only.
+    std::shared_ptr<const MidiClip> activeClip;
+    juce::MidiBuffer sequenceMidi;
+    juce::MidiBuffer synthMidi;
+    int nextEvent = 0;
+    double expectedPosition = -1.0;
+    bool sequenceWasPlaying = false;
+    double renderSampleRate = 44100.0;
+
+    std::atomic<double> syncedPosition { 0.0 };
+    std::atomic<bool> syncedPlaying { false };
     TrackEffects effects;
     PluginSlot instrumentPlugin { PluginSlot::Role::instrument };
     PluginSlot insertPlugin { PluginSlot::Role::effect };

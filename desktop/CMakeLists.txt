@@ -39,6 +39,8 @@ target_sources(SonoForge
         Source/AudioTrack.h
         Source/PluginHost.cpp
         Source/PluginHost.h
+        Source/MidiClip.cpp
+        Source/MidiClip.h
         Source/TrackEffects.cpp
         Source/TrackEffects.h
         Source/MixdownRenderer.cpp
@@ -132,4 +134,25 @@ if(BUILD_TESTING)
         juce::juce_audio_utils juce::juce_gui_extra
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
     add_test(NAME PluginHosting COMMAND SonoForgePluginTests)
+
+    # MIDI import (tempo map, channel split, project round trip) and playback.
+    juce_add_console_app(SonoForgeMidiTests PRODUCT_NAME "SonoForge MIDI Tests")
+    target_sources(SonoForgeMidiTests PRIVATE
+        Source/MidiClip.cpp
+        Source/MidiClip.h
+        Source/MidiInstrumentTrack.cpp
+        Source/MidiInstrumentTrack.h
+        Source/PluginHost.cpp
+        Source/PluginHost.h
+        Source/TrackEffects.cpp
+        Source/TrackEffects.h
+        Source/AppServices.cpp
+        Source/AppServices.h
+        Tests/MidiClipTests.cpp)
+    target_include_directories(SonoForgeMidiTests PRIVATE Source)
+    target_compile_definitions(SonoForgeMidiTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+    target_link_libraries(SonoForgeMidiTests PRIVATE
+        juce::juce_audio_utils juce::juce_gui_extra
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    add_test(NAME MidiImportPlayback COMMAND SonoForgeMidiTests)
 endif()

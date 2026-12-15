@@ -33,6 +33,7 @@ public:
         EffectsSettings effects;
         PluginState pluginInstrument;
         PluginState pluginInsert;
+        std::shared_ptr<const MidiClip> clip;
     };
 
     AudioEngine();

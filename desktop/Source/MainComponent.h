@@ -23,6 +23,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
     void startPlayback() { playButton.triggerClick(); }
     void importAudioFiles(const juce::Array<juce::File>& files);
+    void importMidiFiles(const juce::Array<juce::File>& files);
 
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex(
@@ -54,6 +55,7 @@ private:
     };
 
     void openAudioFiles();
+    void openMidiFiles();
     void exportMix();
     void chooseExportFile(
         std::vector<AudioEngine::TrackState> tracks,

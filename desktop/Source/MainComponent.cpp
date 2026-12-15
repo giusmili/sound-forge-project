@@ -25,6 +25,7 @@ constexpr int menuOpenProject = 1001;
 constexpr int menuSaveProject = 1002;
 constexpr int menuSaveProjectAs = 1005;
 constexpr int menuImportAudio = 1003;
+constexpr int menuImportMidi = 1006;
 constexpr int menuExportMix = 1004;
 constexpr int menuQuit = 1009;
 
@@ -673,6 +674,11 @@ juce::PopupMenu MainComponent::getMenuForIndex(
             "Importer audio...",
             ! audioEngine.isRecording()
         );
+        menu.addItem(
+            menuImportMidi,
+            "Importer un fichier MIDI...",
+            ! audioEngine.isRecording()
+        );
         menu.addSeparator();
         menu.addItem(
             menuExportMix,
@@ -743,6 +749,10 @@ void MainComponent::menuItemSelected(
         case menuImportAudio:
         case menuAddAudioTrack:
             openAudioFiles();
+            break;
+
+        case menuImportMidi:
+            openMidiFiles();
             break;
 
         case menuExportMix:
@@ -877,6 +887,91 @@ void MainComponent::openAudioFiles()
             safeThis->importAudioFiles(chooser.getResults());
         }
     );
+}
+
+void MainComponent::openMidiFiles()
+{
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Choisir un fichier MIDI",
+        juce::File {},
+        "*.mid;*.midi"
+    );
+
+    auto safeThis =
+        juce::Component::SafePointer<MainComponent>(this);
+
+    fileChooser->launchAsync(
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::canSelectMultipleItems,
+        [safeThis](const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->importMidiFiles(chooser.getResults());
+        }
+    );
+}
+
+void MainComponent::importMidiFiles(const juce::Array<juce::File>& files)
+{
+    if (audioEngine.isRecording() || files.isEmpty())
+        return;
+
+    // Clips start at the playhead, so a file can be dropped anywhere in time.
+    const auto offset = audioEngine.getPositionSeconds();
+    const auto before = captureSnapshot();
+
+    int createdTracks = 0;
+    juce::StringArray problems;
+
+    for (const auto& file : files)
+    {
+        std::vector<std::shared_ptr<const MidiClip>> clips;
+        const auto result = MidiClip::importFile(file, clips, offset);
+
+        if (result.failed())
+        {
+            problems.add(file.getFileName() + " : " + result.getErrorMessage());
+            AppServices::log("MIDI import failed: " + problems[problems.size() - 1]);
+            continue;
+        }
+
+        for (const auto& clip : clips)
+        {
+            auto* track = audioEngine.addMidiInstrumentTrack(clip->name);
+
+            if (track == nullptr)
+                continue;
+
+            track->setClip(clip);
+            addMidiTrackRow(*track);
+            ++createdTracks;
+        }
+
+        AppServices::log(
+            "MIDI import: " + file.getFileName() + " -> "
+            + juce::String(static_cast<int>(clips.size())) + " track(s)"
+        );
+    }
+
+    if (createdTracks > 0)
+    {
+        pushUndoSnapshot(before);
+        updateProjectState();
+        updateTimeline(audioEngine.getPositionSeconds());
+        mixerPanel.syncWithEngine();
+    }
+
+    if (! problems.isEmpty())
+    {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::MessageBoxIconType::WarningIcon,
+            "Import MIDI",
+            problems.joinIntoString("\n")
+        );
+    }
 }
 
 namespace
@@ -1911,6 +2006,15 @@ juce::var MainComponent::serialiseSnapshot(
         );
         track->setProperty("effects", state.effects.toVar());
 
+        if (state.clip != nullptr)
+        {
+            auto* clipObject = new juce::DynamicObject();
+            clipObject->setProperty("name", state.clip->name);
+            clipObject->setProperty("offsetSeconds", state.clip->offsetSeconds);
+            clipObject->setProperty("data", state.clip->toBase64());
+            track->setProperty("midiClip", juce::var(clipObject));
+        }
+
         if (! state.pluginInstrument.isEmpty())
         {
             track->setProperty(
@@ -2161,6 +2265,24 @@ juce::Result MainComponent::deserialiseSnapshot(
                 state.effects = EffectsSettings::fromVar(
                     track->getProperty("effects")
                 );
+                if (const auto* clipObject =
+                        track->getProperty("midiClip").getDynamicObject())
+                {
+                    state.clip = MidiClip::fromBase64(
+                        clipObject->getProperty("data").toString(),
+                        clipObject->getProperty("name").toString(),
+                        static_cast<double>(clipObject->getProperty("offsetSeconds"))
+                    );
+
+                    if (state.clip == nullptr)
+                    {
+                        return juce::Result::fail(
+                            "Le clip MIDI de la piste "
+                            + state.name + " est illisible."
+                        );
+                    }
+                }
+
                 state.pluginInstrument = PluginState::fromVar(
                     track->getProperty("pluginInstrument")
                 );
@@ -2239,6 +2361,11 @@ juce::String MainComponent::makeSnapshotFingerprint(
             << "|midiGain=" << juce::String(state.gain, 6)
             << "|midiMute=" << juce::String(state.muted ? 1 : 0)
             << "|instrument=" << juce::String(state.instrumentId)
+            << "|clip=" << (state.clip != nullptr
+                   ? state.clip->name + ":" + juce::String(state.clip->noteCount)
+                         + ":" + juce::String(state.clip->offsetSeconds, 6)
+                         + ":" + juce::String(state.clip->lengthSeconds, 6)
+                   : juce::String("none"))
             << "|midiFx=" << state.effects.fingerprint()
             << "|midiVstInstrument=" << state.pluginInstrument.fingerprint()
             << "|midiVstInsert=" << state.pluginInsert.fingerprint();
@@ -2564,6 +2691,16 @@ void MainComponent::updateTimeline(
     );
 
     for (auto* row : trackRows)
+    {
+        row->setTimelineState(
+            length,
+            position,
+            viewStart,
+            viewDuration
+        );
+    }
+
+    for (auto* row : midiTrackRows)
     {
         row->setTimelineState(
             length,

@@ -18,6 +18,10 @@ void MidiInstrumentTrack::prepareToPlay(
     const double sampleRate
 )
 {
+    renderSampleRate = sampleRate;
+    sequenceMidi.ensureSize(8192);
+    synthMidi.ensureSize(8192);
+
     const auto blockSize = juce::jmax(512, samplesPerBlockExpected);
     instrumentPlugin.prepare(sampleRate, blockSize);
     insertPlugin.prepare(sampleRate, blockSize);
@@ -44,6 +48,10 @@ void MidiInstrumentTrack::getNextAudioBlock(
     // replace its buffer. Clear it to avoid replaying another track's samples.
     bufferToFill.clearActiveBufferRegion();
 
+    // Keep the clip cursor moving even while muted so unmuting is in sync.
+    sequenceMidi.clear();
+    collectSequenceEvents(bufferToFill.numSamples);
+
     if (muted.load())
     {
         peakLevel.store(0.0f);
@@ -64,14 +72,23 @@ void MidiInstrumentTrack::getNextAudioBlock(
         instrumentPlugin.process(
             *bufferToFill.buffer,
             bufferToFill.startSample,
-            bufferToFill.numSamples
+            bufferToFill.numSamples,
+            &sequenceMidi
         );
     }
     else
     {
+        synthMidi.clear();
+        synthMidi.addEvents(
+            sequenceMidi,
+            0,
+            bufferToFill.numSamples,
+            bufferToFill.startSample
+        );
+
         synthesiser.renderNextBlock(
             *bufferToFill.buffer,
-            emptyMidiBuffer,
+            synthMidi,
             bufferToFill.startSample,
             bufferToFill.numSamples
         );
@@ -115,6 +132,105 @@ void MidiInstrumentTrack::getNextAudioBlock(
     peakLevel.store(
         juce::jlimit(0.0f, 1.5f, peak)
     );
+}
+
+void MidiInstrumentTrack::syncToProjectPosition(
+    const double projectPositionSeconds,
+    const bool projectPlaying
+)
+{
+    syncedPosition.store(projectPositionSeconds);
+    syncedPlaying.store(projectPlaying);
+}
+
+void MidiInstrumentTrack::setClip(std::shared_ptr<const MidiClip> newClip)
+{
+    const juce::SpinLock::ScopedLockType scoped(clipLock);
+    clip = std::move(newClip);
+}
+
+std::shared_ptr<const MidiClip> MidiInstrumentTrack::getClip() const
+{
+    const juce::SpinLock::ScopedLockType scoped(clipLock);
+    return clip;
+}
+
+double MidiInstrumentTrack::getProjectEndSeconds() const
+{
+    const auto current = getClip();
+    return current != nullptr ? current->getEndSeconds() : 0.0;
+}
+
+void MidiInstrumentTrack::releaseSequenceNotes()
+{
+    allNotesOff();
+}
+
+void MidiInstrumentTrack::collectSequenceEvents(const int numSamples)
+{
+    {
+        const juce::SpinLock::ScopedTryLockType tryLock(clipLock);
+
+        if (tryLock.isLocked() && activeClip != clip)
+        {
+            activeClip = clip;
+            expectedPosition = -1.0;
+            nextEvent = 0;
+            releaseSequenceNotes();
+        }
+    }
+
+    if (! syncedPlaying.load())
+    {
+        if (sequenceWasPlaying)
+            releaseSequenceNotes();
+
+        sequenceWasPlaying = false;
+        expectedPosition = -1.0;
+        return;
+    }
+
+    if (activeClip == nullptr || renderSampleRate <= 0.0)
+    {
+        sequenceWasPlaying = true;
+        return;
+    }
+
+    const auto position = syncedPosition.load();
+    const auto duration = static_cast<double>(numSamples) / renderSampleRate;
+    const auto& sequence = activeClip->sequence;
+
+    // Start, seek or any jump: restart the cursor and silence hanging notes.
+    if (! sequenceWasPlaying || std::abs(position - expectedPosition) > 0.005)
+    {
+        releaseSequenceNotes();
+        nextEvent = sequence.getNextIndexAtTime(position - activeClip->offsetSeconds);
+    }
+
+    sequenceWasPlaying = true;
+    expectedPosition = position + duration;
+
+    const auto localStart = position - activeClip->offsetSeconds;
+    const auto localEnd = localStart + duration;
+    const auto eventCount = sequence.getNumEvents();
+
+    while (nextEvent < eventCount)
+    {
+        const auto& message = sequence.getEventPointer(nextEvent)->message;
+        const auto time = message.getTimeStamp();
+
+        if (time >= localEnd)
+            break;
+
+        const auto offset = juce::jlimit(
+            0,
+            numSamples - 1,
+            juce::roundToInt((time - localStart) * renderSampleRate)
+        );
+
+        sequenceMidi.addEvent(message, offset);
+        ++nextEvent;
+    }
 }
 
 void MidiInstrumentTrack::noteOn(

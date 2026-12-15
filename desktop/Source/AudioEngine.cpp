@@ -506,6 +506,7 @@ AudioEngine::captureMidiTrackStates() const
         state.instrumentId =
             track->getInstrumentId();
         state.effects = track->getEffects().getSettings();
+        state.clip = track->getClip();
         state.pluginInstrument = track->getInstrumentPlugin().captureState();
         state.pluginInsert = track->getInsertPlugin().captureState();
 
@@ -584,6 +585,7 @@ juce::Result AudioEngine::restoreProjectTracks(
         track->setGain(state.gain);
         track->setMuted(state.muted);
         track->getEffects().apply(state.effects);
+        track->setClip(state.clip);
 
         rebuiltMidiTracks.push_back(
             std::move(track)
@@ -1018,6 +1020,14 @@ double AudioEngine::getLengthSecondsUnlocked() const
         );
     }
 
+    for (const auto& track : midiTracks)
+    {
+        length = juce::jmax(
+            length,
+            track->getProjectEndSeconds()
+        );
+    }
+
     return length;
 }
 
@@ -1027,6 +1037,14 @@ void AudioEngine::syncTracksUnlocked(
 )
 {
     for (auto& track : tracks)
+    {
+        track->syncToProjectPosition(
+            projectPosition,
+            projectPlaying
+        );
+    }
+
+    for (auto& track : midiTracks)
     {
         track->syncToProjectPosition(
             projectPosition,

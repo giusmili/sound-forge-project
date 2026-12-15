@@ -51,10 +51,13 @@ public:
     void prepare(double sampleRate, int maxBlockSize);
 
     // Instrument: replaces the buffer content. Effect: processes in place.
+    // extraMidi (instrument only): events with positions relative to
+    // startSample, e.g. a sequenced MIDI clip.
     void process(
         juce::AudioBuffer<float>& buffer,
         int startSample,
-        int numSamples
+        int numSamples,
+        const juce::MidiBuffer* extraMidi = nullptr
     ) noexcept;
 
     void noteOn(int midiNote, float velocity) noexcept;
