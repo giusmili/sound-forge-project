@@ -222,6 +222,15 @@ juce::Result AudioEngine::addTrackFromFile(
         );
     }
 
+    if (reader->sampleRate <= 0.0
+        || reader->numChannels <= 0
+        || reader->lengthInSamples <= 0)
+    {
+        return juce::Result::fail(
+            "Le fichier audio ne contient pas de flux exploitable."
+        );
+    }
+
     const auto sourceSampleRate = reader->sampleRate;
 
     auto readerSource = std::make_unique<juce::AudioFormatReaderSource>(
