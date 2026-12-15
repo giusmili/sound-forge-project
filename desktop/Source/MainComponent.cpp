@@ -25,6 +25,7 @@ constexpr int menuOpenProject = 1001;
 constexpr int menuSaveProject = 1002;
 constexpr int menuSaveProjectAs = 1005;
 constexpr int menuImportAudio = 1003;
+constexpr int menuImportMidi = 1006;
 constexpr int menuExportMix = 1004;
 constexpr int menuQuit = 1009;
 
@@ -45,7 +46,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(menuBar);
 
     titleLabel.setText(
-        "SonoForge Studio 0.9.1",
+        "SonoForge Studio 0.10.0",
         juce::dontSendNotification
     );
     titleLabel.setFont(
@@ -673,6 +674,11 @@ juce::PopupMenu MainComponent::getMenuForIndex(
             "Importer audio...",
             ! audioEngine.isRecording()
         );
+        menu.addItem(
+            menuImportMidi,
+            "Importer un fichier MIDI...",
+            ! audioEngine.isRecording()
+        );
         menu.addSeparator();
         menu.addItem(
             menuExportMix,
@@ -743,6 +749,10 @@ void MainComponent::menuItemSelected(
         case menuImportAudio:
         case menuAddAudioTrack:
             openAudioFiles();
+            break;
+
+        case menuImportMidi:
+            openMidiFiles();
             break;
 
         case menuExportMix:
@@ -879,6 +889,91 @@ void MainComponent::openAudioFiles()
     );
 }
 
+void MainComponent::openMidiFiles()
+{
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Choisir un fichier MIDI",
+        juce::File {},
+        "*.mid;*.midi"
+    );
+
+    auto safeThis =
+        juce::Component::SafePointer<MainComponent>(this);
+
+    fileChooser->launchAsync(
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::canSelectMultipleItems,
+        [safeThis](const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->importMidiFiles(chooser.getResults());
+        }
+    );
+}
+
+void MainComponent::importMidiFiles(const juce::Array<juce::File>& files)
+{
+    if (audioEngine.isRecording() || files.isEmpty())
+        return;
+
+    // Clips start at the playhead, so a file can be dropped anywhere in time.
+    const auto offset = audioEngine.getPositionSeconds();
+    const auto before = captureSnapshot();
+
+    int createdTracks = 0;
+    juce::StringArray problems;
+
+    for (const auto& file : files)
+    {
+        std::vector<std::shared_ptr<const MidiClip>> clips;
+        const auto result = MidiClip::importFile(file, clips, offset);
+
+        if (result.failed())
+        {
+            problems.add(file.getFileName() + " : " + result.getErrorMessage());
+            AppServices::log("MIDI import failed: " + problems[problems.size() - 1]);
+            continue;
+        }
+
+        for (const auto& clip : clips)
+        {
+            auto* track = audioEngine.addMidiInstrumentTrack(clip->name);
+
+            if (track == nullptr)
+                continue;
+
+            track->setClip(clip);
+            addMidiTrackRow(*track);
+            ++createdTracks;
+        }
+
+        AppServices::log(
+            "MIDI import: " + file.getFileName() + " -> "
+            + juce::String(static_cast<int>(clips.size())) + " track(s)"
+        );
+    }
+
+    if (createdTracks > 0)
+    {
+        pushUndoSnapshot(before);
+        updateProjectState();
+        updateTimeline(audioEngine.getPositionSeconds());
+        mixerPanel.syncWithEngine();
+    }
+
+    if (! problems.isEmpty())
+    {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::MessageBoxIconType::WarningIcon,
+            "Import MIDI",
+            problems.joinIntoString("\n")
+        );
+    }
+}
+
 namespace
 {
 // Runs the offline mixdown on a worker thread behind a progress window with
@@ -890,6 +985,7 @@ public:
         juce::AudioFormatManager& manager,
         std::vector<AudioEngine::TrackState> trackStates,
         MixdownOptions exportOptions,
+        std::unique_ptr<MixdownOffline> offlineData,
         std::function<void(const MixdownResult&)> onFinished
     )
         : juce::ThreadWithProgressWindow(
@@ -902,6 +998,7 @@ public:
           formatManager(manager),
           tracks(std::move(trackStates)),
           options(std::move(exportOptions)),
+          offline(std::move(offlineData)),
           finished(std::move(onFinished))
     {
     }
@@ -916,7 +1013,8 @@ public:
             {
                 setProgress(fraction);
                 return ! threadShouldExit();
-            }
+            },
+            offline.get()
         );
     }
 
@@ -938,6 +1036,8 @@ private:
     juce::AudioFormatManager& formatManager;
     std::vector<AudioEngine::TrackState> tracks;
     MixdownOptions options;
+    // Holds plugin instances: destroyed with the job, on the message thread.
+    std::unique_ptr<MixdownOffline> offline;
     std::function<void(const MixdownResult&)> finished;
     MixdownResult result;
 };
@@ -986,6 +1086,12 @@ void showExportResult(
                    "Baissez le volume Master ou activez la normalisation.";
     }
 
+    if (! result.warnings.isEmpty())
+    {
+        message << "\n\nAttention :\n- "
+                << result.warnings.joinIntoString("\n- ");
+    }
+
     AppServices::log("Export done: " + options.outputFile.getFullPathName());
 
     const auto file = options.outputFile;
@@ -1029,22 +1135,23 @@ void MainComponent::exportMix()
     audioEngine.pause();
 
     const auto tracks = audioEngine.captureTrackStates();
+    const auto midiTracks = audioEngine.captureMidiTrackStates();
 
     MixdownOptions probe;
     probe.masterGain = audioEngine.getMasterGain();
 
     const auto length =
-        MixdownRenderer::calculateLengthSeconds(tracks, probe);
+        MixdownRenderer::calculateLengthSeconds(tracks, probe, midiTracks);
 
     if (length <= 0.0)
     {
         juce::String reason =
-            "Rien a exporter : le mixage ne contient aucune piste audio audible.";
+            "Rien a exporter : le mixage ne contient aucune piste audible.";
 
-        if (! audioEngine.getMidiTrackPointers().empty())
+        if (! midiTracks.empty())
         {
-            reason += "\nLes pistes MIDI / Instrument ne sont pas encore "
-                      "exportees : elles n'ont pas de clips.";
+            reason += "\nUne piste MIDI / Instrument sans clip, ou en Mute, "
+                      "ne produit aucun son.";
         }
 
         juce::AlertWindow::showMessageBoxAsync(
@@ -1055,11 +1162,14 @@ void MainComponent::exportMix()
         return;
     }
 
+    auto exportMessage =
+        "Duree du mixage : " + formatTime(length)
+        + "\nLe mixage inclut les pistes audio et MIDI, les plugins VST3, "
+          "les effets, le volume, le pan, Mute/Solo et le Master.";
+
     auto* window = new juce::AlertWindow(
         "Exporter le mixage",
-        "Duree du mixage : " + formatTime(length)
-            + "\nLe mixage inclut les effets, le volume, le pan, "
-              "Mute/Solo et le Master.",
+        exportMessage,
         juce::MessageBoxIconType::QuestionIcon
     );
 
@@ -1110,7 +1220,7 @@ void MainComponent::exportMix()
     window->enterModalState(
         true,
         juce::ModalCallbackFunction::create(
-            [safeThis, window, tracks, masterGain](const int result)
+            [safeThis, window, tracks, midiTracks, masterGain](const int result)
             {
                 if (result != 1 || safeThis == nullptr)
                     return;
@@ -1146,10 +1256,10 @@ void MainComponent::exportMix()
                 // Let the options window finish closing, and focus return to
                 // the main window, before the native save dialog appears.
                 juce::MessageManager::callAsync(
-                    [safeThis, tracks, options]
+                    [safeThis, tracks, midiTracks, options]
                     {
                         if (safeThis != nullptr)
-                            safeThis->chooseExportFile(tracks, options);
+                            safeThis->chooseExportFile(tracks, midiTracks, options);
                     }
                 );
             }
@@ -1160,6 +1270,7 @@ void MainComponent::exportMix()
 
 void MainComponent::chooseExportFile(
     std::vector<AudioEngine::TrackState> tracks,
+    std::vector<AudioEngine::MidiTrackState> midiTracks,
     MixdownOptions options
 )
 {
@@ -1196,7 +1307,7 @@ void MainComponent::chooseExportFile(
         juce::FileBrowserComponent::saveMode
             | juce::FileBrowserComponent::canSelectFiles
             | juce::FileBrowserComponent::warnAboutOverwriting,
-        [safeThis, tracks, options](const juce::FileChooser& chooser)
+        [safeThis, tracks, midiTracks, options](const juce::FileChooser& chooser)
         {
             if (safeThis == nullptr)
                 return;
@@ -1224,10 +1335,20 @@ void MainComponent::chooseExportFile(
                 + " Hz)"
             );
 
+            // Plugin instances are created here, on the message thread.
+            auto offline = std::make_unique<MixdownOffline>(
+                MixdownRenderer::prepareOffline(
+                    safeThis->audioEngine.getPluginHost(),
+                    tracks,
+                    midiTracks
+                )
+            );
+
             auto* job = new MixdownJob(
                 safeThis->audioEngine.getFormatManager(),
                 tracks,
                 exportOptions,
+                std::move(offline),
                 [exportOptions](const MixdownResult& result)
                 {
                     showExportResult(exportOptions, result);
@@ -1813,7 +1934,7 @@ juce::var MainComponent::serialiseSnapshot(
 
     root->setProperty("format", "SonoForgeProject");
     root->setProperty("formatVersion", 2);
-    root->setProperty("appVersion", "0.9.1");
+    root->setProperty("appVersion", "0.10.0");
     root->setProperty(
         "positionSeconds",
         snapshot.positionSeconds
@@ -1867,6 +1988,9 @@ juce::var MainComponent::serialiseSnapshot(
         track->setProperty("solo", state.solo);
         track->setProperty("effects", state.effects.toVar());
 
+        if (! state.pluginInsert.isEmpty())
+            track->setProperty("pluginInsert", state.pluginInsert.toVar());
+
         tracks.add(juce::var(track));
     }
 
@@ -1889,6 +2013,26 @@ juce::var MainComponent::serialiseSnapshot(
             state.instrumentId
         );
         track->setProperty("effects", state.effects.toVar());
+
+        if (state.clip != nullptr)
+        {
+            auto* clipObject = new juce::DynamicObject();
+            clipObject->setProperty("name", state.clip->name);
+            clipObject->setProperty("offsetSeconds", state.clip->offsetSeconds);
+            clipObject->setProperty("data", state.clip->toBase64());
+            track->setProperty("midiClip", juce::var(clipObject));
+        }
+
+        if (! state.pluginInstrument.isEmpty())
+        {
+            track->setProperty(
+                "pluginInstrument",
+                state.pluginInstrument.toVar()
+            );
+        }
+
+        if (! state.pluginInsert.isEmpty())
+            track->setProperty("pluginInsert", state.pluginInsert.toVar());
 
         midiTracks.add(juce::var(track));
     }
@@ -2068,6 +2212,10 @@ juce::Result MainComponent::deserialiseSnapshot(
         state.effects = EffectsSettings::fromVar(
             track->getProperty("effects")
         );
+        // Absent in projects saved before VST3 hosting existed.
+        state.pluginInsert = PluginState::fromVar(
+            track->getProperty("pluginInsert")
+        );
 
         snapshot.tracks.push_back(
             std::move(state)
@@ -2125,6 +2273,30 @@ juce::Result MainComponent::deserialiseSnapshot(
                 state.effects = EffectsSettings::fromVar(
                     track->getProperty("effects")
                 );
+                if (const auto* clipObject =
+                        track->getProperty("midiClip").getDynamicObject())
+                {
+                    state.clip = MidiClip::fromBase64(
+                        clipObject->getProperty("data").toString(),
+                        clipObject->getProperty("name").toString(),
+                        static_cast<double>(clipObject->getProperty("offsetSeconds"))
+                    );
+
+                    if (state.clip == nullptr)
+                    {
+                        return juce::Result::fail(
+                            "Le clip MIDI de la piste "
+                            + state.name + " est illisible."
+                        );
+                    }
+                }
+
+                state.pluginInstrument = PluginState::fromVar(
+                    track->getProperty("pluginInstrument")
+                );
+                state.pluginInsert = PluginState::fromVar(
+                    track->getProperty("pluginInsert")
+                );
 
                 snapshot.midiTracks.push_back(
                     std::move(state)
@@ -2138,7 +2310,7 @@ juce::Result MainComponent::deserialiseSnapshot(
 
 void MainComponent::updateProjectTitle()
 {
-    auto text = juce::String("SonoForge Studio 0.9.1");
+    auto text = juce::String("SonoForge Studio 0.10.0");
 
     if (currentProjectFile.getFullPathName().isNotEmpty())
     {
@@ -2186,7 +2358,8 @@ juce::String MainComponent::makeSnapshotFingerprint(
             << "|pan=" << juce::String(state.pan, 6)
             << "|mute=" << juce::String(state.muted ? 1 : 0)
             << "|solo=" << juce::String(state.solo ? 1 : 0)
-            << "|fx=" << state.effects.fingerprint();
+            << "|fx=" << state.effects.fingerprint()
+            << "|vst=" << state.pluginInsert.fingerprint();
     }
 
     for (const auto& state : snapshot.midiTracks)
@@ -2196,7 +2369,14 @@ juce::String MainComponent::makeSnapshotFingerprint(
             << "|midiGain=" << juce::String(state.gain, 6)
             << "|midiMute=" << juce::String(state.muted ? 1 : 0)
             << "|instrument=" << juce::String(state.instrumentId)
-            << "|midiFx=" << state.effects.fingerprint();
+            << "|clip=" << (state.clip != nullptr
+                   ? state.clip->name + ":" + juce::String(state.clip->noteCount)
+                         + ":" + juce::String(state.clip->offsetSeconds, 6)
+                         + ":" + juce::String(state.clip->lengthSeconds, 6)
+                   : juce::String("none"))
+            << "|midiFx=" << state.effects.fingerprint()
+            << "|midiVstInstrument=" << state.pluginInstrument.fingerprint()
+            << "|midiVstInsert=" << state.pluginInsert.fingerprint();
     }
 
     return fingerprint;
@@ -2519,6 +2699,16 @@ void MainComponent::updateTimeline(
     );
 
     for (auto* row : trackRows)
+    {
+        row->setTimelineState(
+            length,
+            position,
+            viewStart,
+            viewDuration
+        );
+    }
+
+    for (auto* row : midiTrackRows)
     {
         row->setTimelineState(
             length,

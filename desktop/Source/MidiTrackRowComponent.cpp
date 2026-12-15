@@ -29,15 +29,12 @@ MidiTrackRowComponent::MidiTrackRowComponent(
     );
     addAndMakeVisible(nameLabel);
 
-    typeLabel.setText(
-        "MIDI / Instrument",
-        juce::dontSendNotification
-    );
     typeLabel.setColour(
         juce::Label::textColourId,
         juce::Colour(midiColour)
     );
     addAndMakeVisible(typeLabel);
+    refreshClipLabel();
 
     instrumentLabel.setText(
         "Instrument : Basic Synth",
@@ -141,22 +138,139 @@ void MidiTrackRowComponent::paint(
     );
     graphics.fillRect(timeline);
 
-    graphics.setColour(
-        juce::Colour(midiColour).withAlpha(0.18f)
-    );
-    graphics.fillRoundedRectangle(
-        timeline.reduced(8, 12).toFloat(),
-        4.0f
+    const auto clip = track.getClip();
+
+    if (clip == nullptr || viewDuration <= 0.0)
+    {
+        graphics.setColour(
+            juce::Colour(midiColour).withAlpha(0.18f)
+        );
+        graphics.fillRoundedRectangle(
+            timeline.reduced(8, 12).toFloat(),
+            4.0f
+        );
+
+        graphics.setColour(
+            juce::Colour(midiColour)
+        );
+        graphics.setFont(14.0f);
+        graphics.drawText(
+            clip == nullptr
+                ? "Piste instrument MIDI - Fichier > Importer un fichier MIDI..."
+                : "Clip MIDI",
+            timeline.reduced(16, 14),
+            juce::Justification::centredLeft
+        );
+        return;
+    }
+
+    const auto toX = [&](const double seconds)
+    {
+        return static_cast<float>(timeline.getX())
+            + static_cast<float>(
+                (seconds - viewStart) / viewDuration
+                * static_cast<double>(timeline.getWidth())
+            );
+    };
+
+    const auto clipLeft = toX(clip->offsetSeconds);
+    const auto clipRight = toX(clip->getEndSeconds());
+
+    auto clipBounds = juce::Rectangle<float>(
+        clipLeft,
+        static_cast<float>(timeline.getY()) + 3.0f,
+        juce::jmax(2.0f, clipRight - clipLeft),
+        static_cast<float>(timeline.getHeight()) - 6.0f
+    ).getIntersection(timeline.toFloat());
+
+    graphics.setColour(juce::Colour(midiColour).withAlpha(0.18f));
+    graphics.fillRoundedRectangle(clipBounds, 3.0f);
+    graphics.setColour(juce::Colour(midiColour).withAlpha(0.55f));
+    graphics.drawRoundedRectangle(clipBounds, 3.0f, 1.0f);
+
+    // Mini piano roll: one bar per note, pitch on the vertical axis.
+    const auto lowest = clip->lowestNote;
+    const auto range = juce::jmax(11, clip->highestNote - lowest + 1);
+    const auto lane = clipBounds.reduced(0.0f, 5.0f);
+    const auto noteHeight = juce::jlimit(
+        2.0f,
+        8.0f,
+        lane.getHeight() / static_cast<float>(range)
     );
 
-    graphics.setColour(
-        juce::Colour(midiColour)
+    graphics.saveState();
+    graphics.reduceClipRegion(clipBounds.toNearestInt());
+    graphics.setColour(juce::Colour(midiColour));
+
+    const auto& sequence = clip->sequence;
+
+    for (int index = 0; index < sequence.getNumEvents(); ++index)
+    {
+        const auto* event = sequence.getEventPointer(index);
+
+        if (! event->message.isNoteOn() || event->noteOffObject == nullptr)
+            continue;
+
+        const auto start = clip->offsetSeconds + event->message.getTimeStamp();
+        const auto end = clip->offsetSeconds + event->noteOffObject->message.getTimeStamp();
+
+        if (end < viewStart || start > viewStart + viewDuration)
+            continue;
+
+        const auto x = toX(start);
+        const auto width = juce::jmax(1.5f, toX(end) - x);
+        const auto y = lane.getBottom()
+            - (static_cast<float>(event->message.getNoteNumber() - lowest) + 1.0f)
+                * lane.getHeight() / static_cast<float>(range);
+
+        graphics.fillRect(x, y, width, noteHeight);
+    }
+
+    graphics.restoreState();
+
+    if (playheadPosition >= viewStart
+        && playheadPosition <= viewStart + viewDuration)
+    {
+        const auto x = toX(playheadPosition);
+        graphics.setColour(juce::Colours::white.withAlpha(0.85f));
+        graphics.drawLine(
+            x,
+            static_cast<float>(timeline.getY()),
+            x,
+            static_cast<float>(timeline.getBottom()),
+            1.5f
+        );
+    }
+}
+
+void MidiTrackRowComponent::setTimelineState(
+    const double projectLengthSeconds,
+    const double playheadSeconds,
+    const double viewStartSeconds,
+    const double viewDurationSeconds
+)
+{
+    projectLength = juce::jmax(0.0, projectLengthSeconds);
+    playheadPosition = juce::jlimit(0.0, projectLength, playheadSeconds);
+    viewDuration = juce::jlimit(0.0, projectLength, viewDurationSeconds);
+    viewStart = juce::jlimit(
+        0.0,
+        juce::jmax(0.0, projectLength - viewDuration),
+        viewStartSeconds
     );
-    graphics.setFont(14.0f);
-    graphics.drawText(
-        "Piste instrument MIDI - piano roll a venir",
-        timeline.reduced(16, 14),
-        juce::Justification::centredLeft
+
+    repaint();
+}
+
+void MidiTrackRowComponent::refreshClipLabel()
+{
+    const auto clip = track.getClip();
+
+    typeLabel.setText(
+        clip != nullptr
+            ? "MIDI - " + clip->name + " (" + juce::String(clip->noteCount) + " notes)"
+            : juce::String("MIDI / Instrument"),
+        juce::dontSendNotification
     );
 }
 
@@ -218,6 +332,7 @@ void MidiTrackRowComponent::syncControlsFromTrack()
         juce::dontSendNotification
     );
     refreshMuteButton();
+    refreshClipLabel();
 }
 
 void MidiTrackRowComponent::timerCallback()

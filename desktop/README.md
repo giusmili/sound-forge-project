@@ -27,6 +27,35 @@ Une tranche Master affiche le niveau de sortie et controle le gain general.
 
 Les reglages du mixer et ceux des lignes de pistes pilotent les memes objets audio. Une modification faite dans le mixer est donc immediatement appliquee au moteur audio et synchronisee avec l'interface principale.
 
+## Plugins VST3 (0.10)
+
+Chaque tranche du mixer a un bouton **VST** :
+
+- **Instrument VST3** (pistes MIDI) : remplace le Basic Synth. Les notes de la piste (Tester C4, clavier) sont envoyees au plugin.
+- **Insert VST3** (pistes audio et MIDI) : effet place apres les effets internes et avant le fader.
+- Ouvrir l'editeur du plugin, le contourner (bypass) ou le retirer depuis le meme menu.
+- **Scanner les plugins VST3** : explore `C:\Program Files\Common Files\VST3`. Le resultat est memorise dans `%APPDATA%\SonoForge\plugins\`. Un plugin qui plante pendant un scan est mis en liste noire au scan suivant.
+
+Les plugins et leur etat (presets, reglages) sont enregistres dans le fichier projet `.sfs`. Si un plugin est introuvable a l'ouverture, la piste reste muette pour cet emplacement mais sa reference est conservee et reecrite a l'enregistrement.
+
+Limites connues de cette version : l'automation de leurs parametres n'existe pas, et les modifications de leurs reglages ne sont pas annulables (Annuler/Retablir conserve l'instance chargee).
+
+## Import de fichiers MIDI (0.10)
+
+**Fichier > Importer un fichier MIDI...** (fichiers `.mid` / `.midi`, plusieurs a la fois) :
+
+- Chaque partie musicale du fichier devient une piste MIDI / Instrument : une par piste du fichier, ou une par canal quand une piste melange plusieurs canaux. Les pistes sans note (piste de tempo) sont ignorees.
+- Le clip commence a la position du curseur de lecture. Placez le curseur avant d'importer.
+- Les notes s'affichent sur la timeline (mini piano roll) et sont jouees par le Basic Synth, ou par l'instrument VST3 de la piste.
+- Les changements de tempo du fichier sont convertis en secondes : le clip garde le rythme d'origine, quel que soit le BPM du projet.
+- Le clip est enregistre dans le fichier projet `.sfs` (Annuler / Retablir fonctionnent).
+
+Limites : pas encore d'edition des notes ni de deplacement du clip a la souris, le canal 10 (batterie GM) est joue comme un instrument melodique, un saut du curseur au milieu d'une note ne la rejoue pas.
+
+## Export du mixage avec MIDI et plugins
+
+L'export Mixdown rend aussi les pistes MIDI (Basic Synth ou instrument VST3) et les inserts VST3 des pistes audio. Les plugins sont recharges en copies separees avec leur etat : la lecture en cours n'est pas perturbee. Une queue de 3 secondes laisse sonner les fins de notes et de reverb. Un plugin introuvable est signale dans le message de fin d'export (la piste MIDI concernee est alors rendue avec le Basic Synth). Une piste MIDI en Mute n'est pas exportee.
+
 ## Effets audio
 
 Chaque tranche du mixer (piste audio ou MIDI / Instrument) possede un bouton FX. Il ouvre un panneau d'effets pour cette piste. Le bouton FX est colore des qu'au moins un effet est actif.
@@ -76,7 +105,7 @@ Le rendu est fait hors ligne, plus vite que le temps reel, sans toucher a la lec
 
 Si le signal depasse 0 dBFS, l'export le signale (echantillons ecretes). Annuler pendant le rendu ne touche pas un fichier existant du meme nom.
 
-Limite : les pistes MIDI / Instrument ne sont pas exportees, car elles n'ont pas encore de clips (le piano roll arrive plus tard).
+Les pistes MIDI / Instrument avec un clip sont exportees (voir "Export du mixage avec MIDI et plugins").
 
 ## Fermeture et menus
 

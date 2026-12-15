@@ -38,6 +38,7 @@ void AudioTrack::prepareToPlay(
 {
     transport.prepareToPlay(samplesPerBlockExpected, sampleRate);
     effects.prepare(sampleRate);
+    insertPlugin.prepare(sampleRate, juce::jmax(512, samplesPerBlockExpected));
 }
 
 void AudioTrack::releaseResources()
@@ -70,6 +71,12 @@ void AudioTrack::getNextAudioBlock(
 
     // Inserts run before the fader and pan so the wet signal follows them.
     effects.process(
+        *bufferToFill.buffer,
+        bufferToFill.startSample,
+        bufferToFill.numSamples
+    );
+
+    insertPlugin.process(
         *bufferToFill.buffer,
         bufferToFill.startSample,
         bufferToFill.numSamples
@@ -318,6 +325,11 @@ const juce::File& AudioTrack::getSourceFile() const noexcept
 TrackEffects& AudioTrack::getEffects() noexcept
 {
     return effects;
+}
+
+PluginSlot& AudioTrack::getInsertPlugin() noexcept
+{
+    return insertPlugin;
 }
 
 const TrackEffects& AudioTrack::getEffects() const noexcept
