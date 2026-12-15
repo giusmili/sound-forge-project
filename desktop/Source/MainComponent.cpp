@@ -45,7 +45,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(menuBar);
 
     titleLabel.setText(
-        "SonoForge Studio 0.9.1",
+        "SonoForge Studio 0.10.0",
         juce::dontSendNotification
     );
     titleLabel.setFont(
@@ -1055,11 +1055,29 @@ void MainComponent::exportMix()
         return;
     }
 
+    auto exportMessage =
+        "Duree du mixage : " + formatTime(length)
+        + "\nLe mixage inclut les effets, le volume, le pan, "
+          "Mute/Solo et le Master.";
+
+    bool hostsPlugins = false;
+
+    for (const auto& state : tracks)
+        hostsPlugins = hostsPlugins || (! state.pluginInsert.isEmpty() && ! state.pluginInsert.bypassed);
+
+    for (auto* midiTrack : audioEngine.getMidiTrackPointers())
+        hostsPlugins = hostsPlugins || midiTrack->getInstrumentPlugin().isActive();
+
+    if (hostsPlugins)
+    {
+        exportMessage += "\n\nAttention : les plugins VST3 ne sont pas encore "
+                         "rendus par l'export. Les pistes concernees sortiront "
+                         "sans leur plugin.";
+    }
+
     auto* window = new juce::AlertWindow(
         "Exporter le mixage",
-        "Duree du mixage : " + formatTime(length)
-            + "\nLe mixage inclut les effets, le volume, le pan, "
-              "Mute/Solo et le Master.",
+        exportMessage,
         juce::MessageBoxIconType::QuestionIcon
     );
 
@@ -1813,7 +1831,7 @@ juce::var MainComponent::serialiseSnapshot(
 
     root->setProperty("format", "SonoForgeProject");
     root->setProperty("formatVersion", 2);
-    root->setProperty("appVersion", "0.9.1");
+    root->setProperty("appVersion", "0.10.0");
     root->setProperty(
         "positionSeconds",
         snapshot.positionSeconds
@@ -1867,6 +1885,9 @@ juce::var MainComponent::serialiseSnapshot(
         track->setProperty("solo", state.solo);
         track->setProperty("effects", state.effects.toVar());
 
+        if (! state.pluginInsert.isEmpty())
+            track->setProperty("pluginInsert", state.pluginInsert.toVar());
+
         tracks.add(juce::var(track));
     }
 
@@ -1889,6 +1910,17 @@ juce::var MainComponent::serialiseSnapshot(
             state.instrumentId
         );
         track->setProperty("effects", state.effects.toVar());
+
+        if (! state.pluginInstrument.isEmpty())
+        {
+            track->setProperty(
+                "pluginInstrument",
+                state.pluginInstrument.toVar()
+            );
+        }
+
+        if (! state.pluginInsert.isEmpty())
+            track->setProperty("pluginInsert", state.pluginInsert.toVar());
 
         midiTracks.add(juce::var(track));
     }
@@ -2068,6 +2100,10 @@ juce::Result MainComponent::deserialiseSnapshot(
         state.effects = EffectsSettings::fromVar(
             track->getProperty("effects")
         );
+        // Absent in projects saved before VST3 hosting existed.
+        state.pluginInsert = PluginState::fromVar(
+            track->getProperty("pluginInsert")
+        );
 
         snapshot.tracks.push_back(
             std::move(state)
@@ -2125,6 +2161,12 @@ juce::Result MainComponent::deserialiseSnapshot(
                 state.effects = EffectsSettings::fromVar(
                     track->getProperty("effects")
                 );
+                state.pluginInstrument = PluginState::fromVar(
+                    track->getProperty("pluginInstrument")
+                );
+                state.pluginInsert = PluginState::fromVar(
+                    track->getProperty("pluginInsert")
+                );
 
                 snapshot.midiTracks.push_back(
                     std::move(state)
@@ -2138,7 +2180,7 @@ juce::Result MainComponent::deserialiseSnapshot(
 
 void MainComponent::updateProjectTitle()
 {
-    auto text = juce::String("SonoForge Studio 0.9.1");
+    auto text = juce::String("SonoForge Studio 0.10.0");
 
     if (currentProjectFile.getFullPathName().isNotEmpty())
     {
@@ -2186,7 +2228,8 @@ juce::String MainComponent::makeSnapshotFingerprint(
             << "|pan=" << juce::String(state.pan, 6)
             << "|mute=" << juce::String(state.muted ? 1 : 0)
             << "|solo=" << juce::String(state.solo ? 1 : 0)
-            << "|fx=" << state.effects.fingerprint();
+            << "|fx=" << state.effects.fingerprint()
+            << "|vst=" << state.pluginInsert.fingerprint();
     }
 
     for (const auto& state : snapshot.midiTracks)
@@ -2196,7 +2239,9 @@ juce::String MainComponent::makeSnapshotFingerprint(
             << "|midiGain=" << juce::String(state.gain, 6)
             << "|midiMute=" << juce::String(state.muted ? 1 : 0)
             << "|instrument=" << juce::String(state.instrumentId)
-            << "|midiFx=" << state.effects.fingerprint();
+            << "|midiFx=" << state.effects.fingerprint()
+            << "|midiVstInstrument=" << state.pluginInstrument.fingerprint()
+            << "|midiVstInsert=" << state.pluginInsert.fingerprint();
     }
 
     return fingerprint;

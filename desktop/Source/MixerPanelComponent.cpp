@@ -97,6 +97,182 @@ void refreshEffectsButton(
     );
 }
 
+
+void refreshVstButton(
+    juce::TextButton& button,
+    const bool active
+)
+{
+    button.setColour(
+        juce::TextButton::buttonColourId,
+        active
+            ? juce::Colour(0xff69c17d)
+            : juce::Colour(stripColour).brighter(0.16f)
+    );
+}
+
+// One popup for everything VST3: pick an instrument/insert, open its editor,
+// bypass or remove it, rescan the machine.
+void showPluginMenu(
+    juce::Component& anchor,
+    PluginHost& host,
+    PluginSlot* instrument,
+    PluginSlot& insert,
+    const juce::String& trackName,
+    std::function<void()> changed
+)
+{
+    enum : int
+    {
+        scanId = 1,
+        instrumentBase = 1000,
+        instrumentEdit = 900,
+        instrumentBypass = 901,
+        instrumentRemove = 902,
+        insertBase = 3000,
+        insertEdit = 910,
+        insertBypass = 911,
+        insertRemove = 912
+    };
+
+    const auto instruments = host.getInstruments();
+    const auto effects = host.getEffects();
+
+    juce::PopupMenu menu;
+
+    const auto addSlotMenu = [&](
+        const juce::String& title,
+        PluginSlot& slot,
+        const juce::Array<juce::PluginDescription>& choices,
+        const int base,
+        const int editId,
+        const int bypassId,
+        const int removeId
+    )
+    {
+        juce::PopupMenu sub;
+
+        if (slot.isLoaded())
+        {
+            sub.addItem(editId, "Ouvrir l'editeur : " + slot.getDisplayName());
+            sub.addItem(bypassId, "Contourner (bypass)", true, slot.isBypassed());
+            sub.addItem(removeId, "Retirer");
+            sub.addSeparator();
+        }
+
+        if (choices.isEmpty())
+            sub.addItem(-1, "Aucun plugin detecte - scannez d'abord", false);
+
+        for (int index = 0; index < choices.size(); ++index)
+        {
+            const auto& description = choices.getReference(index);
+            sub.addItem(
+                base + index,
+                description.name + "  (" + description.manufacturerName + ")",
+                true,
+                slot.getIdentifier() == description.createIdentifierString()
+            );
+        }
+
+        menu.addSubMenu(
+            title + (slot.isLoaded() ? " : " + slot.getDisplayName() : juce::String()),
+            sub
+        );
+    };
+
+    if (instrument != nullptr)
+    {
+        addSlotMenu(
+            "Instrument VST3",
+            *instrument,
+            instruments,
+            instrumentBase,
+            instrumentEdit,
+            instrumentBypass,
+            instrumentRemove
+        );
+    }
+
+    addSlotMenu(
+        "Insert VST3 (effet)",
+        insert,
+        effects,
+        insertBase,
+        insertEdit,
+        insertBypass,
+        insertRemove
+    );
+
+    menu.addSeparator();
+    menu.addItem(
+        scanId,
+        host.isScanning()
+            ? juce::String("Scan en cours...")
+            : "Scanner les plugins VST3 (" + juce::String(host.getPluginCount()) + " connus)",
+        ! host.isScanning()
+    );
+
+    juce::Component::SafePointer<juce::Component> safeAnchor(&anchor);
+
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(&anchor),
+        [safeAnchor, &host, instrument, &insert, trackName,
+         changed = std::move(changed), instruments, effects](const int result)
+        {
+            if (result == 0 || safeAnchor == nullptr)
+                return;
+
+            const auto report = [](const juce::Result& outcome)
+            {
+                if (outcome.failed())
+                {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::MessageBoxIconType::WarningIcon,
+                        "Plugin VST3",
+                        outcome.getErrorMessage()
+                    );
+                }
+            };
+
+            const auto notify = [&changed]
+            {
+                if (changed)
+                    changed();
+            };
+
+            if (result == scanId)
+            {
+                host.startScan();
+                return;
+            }
+
+            if (instrument != nullptr)
+            {
+                if (result == instrumentEdit)
+                    instrument->showEditor(trackName + " - " + instrument->getDisplayName());
+                else if (result == instrumentBypass)
+                    instrument->setBypassed(! instrument->isBypassed());
+                else if (result == instrumentRemove)
+                    instrument->clear();
+                else if (result >= instrumentBase
+                         && result < instrumentBase + instruments.size())
+                    report(instrument->load(host, instruments.getReference(result - instrumentBase)));
+            }
+
+            if (result == insertEdit)
+                insert.showEditor(trackName + " - " + insert.getDisplayName());
+            else if (result == insertBypass)
+                insert.setBypassed(! insert.isBypassed());
+            else if (result == insertRemove)
+                insert.clear();
+            else if (result >= insertBase && result < insertBase + effects.size())
+                report(insert.load(host, effects.getReference(result - insertBase)));
+
+            notify();
+        }
+    );
+}
+
 class AudioMixerStrip final
     : public juce::Component,
       private juce::Timer
@@ -177,6 +353,20 @@ public:
         };
         addAndMakeVisible(fxButton);
 
+        vstButton.setTooltip("Plugin VST3 en insert sur cette piste");
+        vstButton.onClick = [this]
+        {
+            showPluginMenu(
+                vstButton,
+                engine.getPluginHost(),
+                nullptr,
+                track.getInsertPlugin(),
+                track.getName(),
+                changed
+            );
+        };
+        addAndMakeVisible(vstButton);
+
         refreshButtons();
         startTimerHz(30);
     }
@@ -213,6 +403,7 @@ public:
         soloButton.setBounds(buttons.reduced(2));
 
         fxButton.setBounds(area.removeFromBottom(27).reduced(2));
+        vstButton.setBounds(area.removeFromBottom(27).reduced(2));
 
         auto panArea = area.removeFromBottom(62);
         panSlider.setBounds(panArea.withSizeKeepingCentre(58, 58));
@@ -236,6 +427,7 @@ private:
             fxButton,
             track.getEffects().hasActiveEffect()
         );
+        refreshVstButton(vstButton, track.getInsertPlugin().isActive());
 
         muteButton.setColour(
             juce::TextButton::buttonColourId,
@@ -267,6 +459,7 @@ private:
     juce::TextButton muteButton { "M" };
     juce::TextButton soloButton { "S" };
     juce::TextButton fxButton { "FX" };
+    juce::TextButton vstButton { "VST" };
     juce::Component::SafePointer<juce::CallOutBox> effectsBox;
     juce::Rectangle<int> meterBounds;
 };
@@ -278,9 +471,11 @@ class MidiMixerStrip final
 public:
     MidiMixerStrip(
         MidiInstrumentTrack& trackToControl,
+        PluginHost& hostToUse,
         std::function<void()> changedCallback
     )
         : track(trackToControl),
+          pluginHost(hostToUse),
           changed(std::move(changedCallback))
     {
         nameLabel.setText(track.getName(), juce::dontSendNotification);
@@ -337,6 +532,20 @@ public:
         };
         addAndMakeVisible(fxButton);
 
+        vstButton.setTooltip("Instrument et insert VST3 de cette piste");
+        vstButton.onClick = [this]
+        {
+            showPluginMenu(
+                vstButton,
+                pluginHost,
+                &track.getInstrumentPlugin(),
+                track.getInsertPlugin(),
+                track.getName(),
+                changed
+            );
+        };
+        addAndMakeVisible(vstButton);
+
         refreshMuteButton();
         startTimerHz(30);
     }
@@ -368,6 +577,7 @@ public:
         instrumentLabel.setBounds(area.removeFromBottom(18));
         muteButton.setBounds(area.removeFromBottom(28).reduced(2));
         fxButton.setBounds(area.removeFromBottom(27).reduced(2));
+        vstButton.setBounds(area.removeFromBottom(27).reduced(2));
 
         meterBounds = area.removeFromRight(14).reduced(2, 7);
         gainSlider.setBounds(area.reduced(3, 0));
@@ -387,6 +597,18 @@ private:
             fxButton,
             track.getEffects().hasActiveEffect()
         );
+        refreshVstButton(
+            vstButton,
+            track.getInstrumentPlugin().isActive()
+                || track.getInsertPlugin().isActive()
+        );
+
+        instrumentLabel.setText(
+            track.getInstrumentPlugin().isLoaded()
+                ? track.getInstrumentPlugin().getDisplayName()
+                : juce::String("Basic Synth"),
+            juce::dontSendNotification
+        );
 
         muteButton.setColour(
             juce::TextButton::buttonColourId,
@@ -403,6 +625,7 @@ private:
     }
 
     MidiInstrumentTrack& track;
+    PluginHost& pluginHost;
     std::function<void()> changed;
     juce::Label nameLabel;
     juce::Label typeLabel;
@@ -410,6 +633,7 @@ private:
     juce::Slider gainSlider;
     juce::TextButton muteButton { "M" };
     juce::TextButton fxButton { "FX" };
+    juce::TextButton vstButton { "VST" };
     juce::Component::SafePointer<juce::CallOutBox> effectsBox;
     juce::Rectangle<int> meterBounds;
 };
@@ -585,7 +809,7 @@ void MixerPanelComponent::syncWithEngine()
             continue;
 
         auto* strip = strips.add(
-            new MidiMixerStrip(*track, changedCallback)
+            new MidiMixerStrip(*track, engine.getPluginHost(), changedCallback)
         );
         stripContainer.addAndMakeVisible(strip);
     }

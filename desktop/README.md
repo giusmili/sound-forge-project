@@ -27,6 +27,19 @@ Une tranche Master affiche le niveau de sortie et controle le gain general.
 
 Les reglages du mixer et ceux des lignes de pistes pilotent les memes objets audio. Une modification faite dans le mixer est donc immediatement appliquee au moteur audio et synchronisee avec l'interface principale.
 
+## Plugins VST3 (0.10)
+
+Chaque tranche du mixer a un bouton **VST** :
+
+- **Instrument VST3** (pistes MIDI) : remplace le Basic Synth. Les notes de la piste (Tester C4, clavier) sont envoyees au plugin.
+- **Insert VST3** (pistes audio et MIDI) : effet place apres les effets internes et avant le fader.
+- Ouvrir l'editeur du plugin, le contourner (bypass) ou le retirer depuis le meme menu.
+- **Scanner les plugins VST3** : explore `C:\Program Files\Common Files\VST3`. Le resultat est memorise dans `%APPDATA%\SonoForge\plugins\`. Un plugin qui plante pendant un scan est mis en liste noire au scan suivant.
+
+Les plugins et leur etat (presets, reglages) sont enregistres dans le fichier projet `.sfs`. Si un plugin est introuvable a l'ouverture, la piste reste muette pour cet emplacement mais sa reference est conservee et reecrite a l'enregistrement.
+
+Limites connues de cette version : les plugins ne sont pas rendus par l'export Mixdown, l'automation de leurs parametres n'existe pas, et les modifications de leurs reglages ne sont pas annulables (Annuler/Retablir conserve l'instance chargee).
+
 ## Effets audio
 
 Chaque tranche du mixer (piste audio ou MIDI / Instrument) possede un bouton FX. Il ouvre un panneau d'effets pour cette piste. Le bouton FX est colore des qu'au moins un effet est actif.

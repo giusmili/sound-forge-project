@@ -14,10 +14,14 @@ MidiInstrumentTrack::MidiInstrumentTrack(
 }
 
 void MidiInstrumentTrack::prepareToPlay(
-    const int,
+    const int samplesPerBlockExpected,
     const double sampleRate
 )
 {
+    const auto blockSize = juce::jmax(512, samplesPerBlockExpected);
+    instrumentPlugin.prepare(sampleRate, blockSize);
+    insertPlugin.prepare(sampleRate, blockSize);
+
     synthesiser.setCurrentPlaybackSampleRate(
         sampleRate
     );
@@ -55,15 +59,32 @@ void MidiInstrumentTrack::getNextAudioBlock(
 
     effectsSilenced = false;
 
-    synthesiser.renderNextBlock(
+    if (instrumentPlugin.isActive())
+    {
+        instrumentPlugin.process(
+            *bufferToFill.buffer,
+            bufferToFill.startSample,
+            bufferToFill.numSamples
+        );
+    }
+    else
+    {
+        synthesiser.renderNextBlock(
+            *bufferToFill.buffer,
+            emptyMidiBuffer,
+            bufferToFill.startSample,
+            bufferToFill.numSamples
+        );
+    }
+
+    // Inserts run before the fader, on the synth output.
+    effects.process(
         *bufferToFill.buffer,
-        emptyMidiBuffer,
         bufferToFill.startSample,
         bufferToFill.numSamples
     );
 
-    // Inserts run before the fader, on the synth output.
-    effects.process(
+    insertPlugin.process(
         *bufferToFill.buffer,
         bufferToFill.startSample,
         bufferToFill.numSamples
@@ -101,6 +122,8 @@ void MidiInstrumentTrack::noteOn(
     const float velocity
 )
 {
+    instrumentPlugin.noteOn(midiNote, velocity);
+
     synthesiser.noteOn(
         1,
         juce::jlimit(0, 127, midiNote),
@@ -112,6 +135,8 @@ void MidiInstrumentTrack::noteOff(
     const int midiNote
 )
 {
+    instrumentPlugin.noteOff(midiNote);
+
     synthesiser.noteOff(
         1,
         juce::jlimit(0, 127, midiNote),
@@ -122,6 +147,8 @@ void MidiInstrumentTrack::noteOff(
 
 void MidiInstrumentTrack::allNotesOff()
 {
+    instrumentPlugin.allNotesOff();
+
     synthesiser.allNotesOff(
         1,
         true
@@ -181,6 +208,16 @@ TrackEffects& MidiInstrumentTrack::getEffects() noexcept
 const TrackEffects& MidiInstrumentTrack::getEffects() const noexcept
 {
     return effects;
+}
+
+PluginSlot& MidiInstrumentTrack::getInstrumentPlugin() noexcept
+{
+    return instrumentPlugin;
+}
+
+PluginSlot& MidiInstrumentTrack::getInsertPlugin() noexcept
+{
+    return insertPlugin;
 }
 
 bool MidiInstrumentTrack::BasicSynthVoice::canPlaySound(

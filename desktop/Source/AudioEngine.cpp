@@ -119,6 +119,7 @@ void AudioEngine::prepareToPlay(
 )
 {
     outputSampleRate.store(sampleRate);
+    pluginHost.setAudioConfig(sampleRate, juce::jmax(512, samplesPerBlockExpected));
 
     const juce::ScopedLock lock(trackLock);
     mixer.prepareToPlay(samplesPerBlockExpected, sampleRate);
@@ -480,6 +481,7 @@ AudioEngine::captureTrackStates() const
         state.muted = track->isMuted();
         state.solo = track->isSolo();
         state.effects = track->getEffects().getSettings();
+        state.pluginInsert = track->getInsertPlugin().captureState();
 
         states.push_back(std::move(state));
     }
@@ -504,6 +506,8 @@ AudioEngine::captureMidiTrackStates() const
         state.instrumentId =
             track->getInstrumentId();
         state.effects = track->getEffects().getSettings();
+        state.pluginInstrument = track->getInstrumentPlugin().captureState();
+        state.pluginInsert = track->getInsertPlugin().captureState();
 
         states.push_back(std::move(state));
     }
@@ -583,6 +587,80 @@ juce::Result AudioEngine::restoreProjectTracks(
 
         rebuiltMidiTracks.push_back(
             std::move(track)
+        );
+    }
+
+    // Plugins last: nothing above can fail any more, so the old tracks keep
+    // their live plugin instances if restoration was refused.
+    juce::StringArray pluginProblems;
+
+    const auto restorePlugin = [&](
+        PluginSlot& target,
+        PluginSlot* previous,
+        const PluginState& wanted
+    )
+    {
+        if (wanted.isEmpty())
+            return;
+
+        // Undo/redo of a non-plugin edit: keep the live instance (no reload,
+        // no audio dropout) when it is the same plugin in the same state.
+        if (previous != nullptr
+            && previous->isLoaded()
+            && previous->getIdentifier().isNotEmpty())
+        {
+            const auto live = previous->captureState();
+
+            if (live.descriptionXml == wanted.descriptionXml
+                && live.stateBase64 == wanted.stateBase64)
+            {
+                target.adoptFrom(*previous);
+                target.setBypassed(wanted.bypassed);
+                return;
+            }
+        }
+
+        const auto result = target.restore(pluginHost, wanted);
+
+        if (result.failed())
+            pluginProblems.add(result.getErrorMessage());
+    };
+
+    for (size_t index = 0; index < rebuiltTracks.size(); ++index)
+    {
+        restorePlugin(
+            rebuiltTracks[index]->getInsertPlugin(),
+            index < tracks.size() ? &tracks[index]->getInsertPlugin() : nullptr,
+            audioStates[index].pluginInsert
+        );
+    }
+
+    for (size_t index = 0; index < rebuiltMidiTracks.size(); ++index)
+    {
+        const auto* previous = index < midiTracks.size()
+            ? midiTracks[index].get()
+            : nullptr;
+
+        restorePlugin(
+            rebuiltMidiTracks[index]->getInstrumentPlugin(),
+            previous != nullptr
+                ? &midiTracks[index]->getInstrumentPlugin()
+                : nullptr,
+            midiStates[index].pluginInstrument
+        );
+        restorePlugin(
+            rebuiltMidiTracks[index]->getInsertPlugin(),
+            previous != nullptr
+                ? &midiTracks[index]->getInsertPlugin()
+                : nullptr,
+            midiStates[index].pluginInsert
+        );
+    }
+
+    if (pluginProblems.size() > 0)
+    {
+        juce::Logger::writeToLog(
+            "Plugins non restaures : " + pluginProblems.joinIntoString("; ")
         );
     }
 
@@ -906,6 +984,11 @@ int AudioEngine::getTrackCount() const noexcept
     return static_cast<int>(
         tracks.size() + midiTracks.size()
     );
+}
+
+PluginHost& AudioEngine::getPluginHost() noexcept
+{
+    return pluginHost;
 }
 
 juce::AudioDeviceManager& AudioEngine::getDeviceManager() noexcept

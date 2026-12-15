@@ -2,6 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "PluginHost.h"
 #include "TrackEffects.h"
 
 class MidiInstrumentTrack final : public juce::AudioSource
@@ -36,6 +37,10 @@ public:
 
     [[nodiscard]] TrackEffects& getEffects() noexcept;
     [[nodiscard]] const TrackEffects& getEffects() const noexcept;
+
+    // VST3 instrument (replaces the built-in synth) and VST3 insert effect.
+    [[nodiscard]] PluginSlot& getInstrumentPlugin() noexcept;
+    [[nodiscard]] PluginSlot& getInsertPlugin() noexcept;
 
 private:
     class BasicSynthSound final
@@ -93,6 +98,8 @@ private:
     juce::Synthesiser synthesiser;
     juce::MidiBuffer emptyMidiBuffer;
     TrackEffects effects;
+    PluginSlot instrumentPlugin { PluginSlot::Role::instrument };
+    PluginSlot insertPlugin { PluginSlot::Role::effect };
     bool effectsSilenced = false;
 
     std::atomic<float> gain { 0.8f };

@@ -4,6 +4,7 @@
 
 #include "AudioTrack.h"
 #include "MidiInstrumentTrack.h"
+#include "PluginHost.h"
 
 class AudioEngine final : public juce::AudioSource,
                           public juce::AudioIODeviceCallback
@@ -20,6 +21,7 @@ public:
         bool muted = false;
         bool solo = false;
         EffectsSettings effects;
+        PluginState pluginInsert;
     };
 
     struct MidiTrackState
@@ -29,6 +31,8 @@ public:
         bool muted = false;
         int instrumentId = 1;
         EffectsSettings effects;
+        PluginState pluginInstrument;
+        PluginState pluginInsert;
     };
 
     AudioEngine();
@@ -107,6 +111,8 @@ public:
     [[nodiscard]] double getLengthSeconds() const;
     [[nodiscard]] int getTrackCount() const noexcept;
 
+    [[nodiscard]] PluginHost& getPluginHost() noexcept;
+
     juce::AudioDeviceManager& getDeviceManager() noexcept;
     juce::AudioFormatManager& getFormatManager() noexcept;
     juce::AudioThumbnailCache& getThumbnailCache() noexcept;
@@ -116,6 +122,7 @@ private:
     void syncTracksUnlocked(double projectPosition, bool projectPlaying);
     void refreshSoloStateUnlocked();
 
+    PluginHost pluginHost;
     juce::AudioFormatManager formatManager;
     juce::AudioThumbnailCache thumbnailCache { 64 };
     juce::MixerAudioSource mixer;

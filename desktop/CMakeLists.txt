@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SonoForgeStudio VERSION 0.9.1 LANGUAGES C CXX)
+project(SonoForgeStudio VERSION 0.10.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ target_sources(SonoForge
         Source/AudioEngine.h
         Source/AudioTrack.cpp
         Source/AudioTrack.h
+        Source/PluginHost.cpp
+        Source/PluginHost.h
         Source/TrackEffects.cpp
         Source/TrackEffects.h
         Source/MixdownRenderer.cpp
@@ -59,6 +61,7 @@ target_compile_definitions(SonoForge
     PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
+        JUCE_PLUGINHOST_VST3=1
 )
 
 target_link_libraries(SonoForge
@@ -77,7 +80,7 @@ if(BUILD_TESTING)
     get_target_property(sonoforge_sources SonoForge SOURCES)
     list(FILTER sonoforge_sources EXCLUDE REGEX "Source/Main\\.cpp$")
     target_sources(SonoForgeTests PRIVATE ${sonoforge_sources} Tests/MidiLifetimeTests.cpp)
-    target_compile_definitions(SonoForgeTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions(SonoForgeTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
     target_link_libraries(SonoForgeTests PRIVATE
         juce::juce_audio_utils juce::juce_audio_formats juce::juce_gui_extra
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -89,7 +92,7 @@ if(BUILD_TESTING)
         Source/TrackEffects.cpp
         Source/TrackEffects.h
         Tests/EffectsTests.cpp)
-    target_compile_definitions(SonoForgeEffectsTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions(SonoForgeEffectsTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
     target_link_libraries(SonoForgeEffectsTests PRIVATE
         juce::juce_audio_utils
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -104,10 +107,29 @@ if(BUILD_TESTING)
         Source/TrackEffects.h
         Source/AudioTrack.cpp
         Source/AudioTrack.h
+        Source/PluginHost.cpp
+        Source/PluginHost.h
+        Source/AppServices.cpp
+        Source/AppServices.h
         Tests/MixdownTests.cpp)
-    target_compile_definitions(SonoForgeMixdownTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions(SonoForgeMixdownTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
     target_link_libraries(SonoForgeMixdownTests PRIVATE
         juce::juce_audio_utils juce::juce_audio_formats
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
     add_test(NAME MixdownRender COMMAND SonoForgeMixdownTests)
+
+    # VST3 hosting: synthetic checks plus whatever real plugins are installed.
+    juce_add_console_app(SonoForgePluginTests PRODUCT_NAME "SonoForge Plugin Tests")
+    target_sources(SonoForgePluginTests PRIVATE
+        Source/PluginHost.cpp
+        Source/PluginHost.h
+        Source/AppServices.cpp
+        Source/AppServices.h
+        Tests/PluginTests.cpp)
+    target_include_directories(SonoForgePluginTests PRIVATE Source)
+    target_compile_definitions(SonoForgePluginTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+    target_link_libraries(SonoForgePluginTests PRIVATE
+        juce::juce_audio_utils juce::juce_gui_extra
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    add_test(NAME PluginHosting COMMAND SonoForgePluginTests)
 endif()

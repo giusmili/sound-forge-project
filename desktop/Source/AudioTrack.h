@@ -2,6 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "PluginHost.h"
 #include "TrackEffects.h"
 
 class AudioTrack final : public juce::AudioSource
@@ -58,6 +59,7 @@ public:
 
     [[nodiscard]] TrackEffects& getEffects() noexcept;
     [[nodiscard]] const TrackEffects& getEffects() const noexcept;
+    [[nodiscard]] PluginSlot& getInsertPlugin() noexcept;
 
 private:
     juce::File file;
@@ -65,6 +67,7 @@ private:
     std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
     juce::AudioTransportSource transport;
     TrackEffects effects;
+    PluginSlot insertPlugin { PluginSlot::Role::effect };
     bool effectsSilenced = false;
 
     std::atomic<float> gain { 1.0f };

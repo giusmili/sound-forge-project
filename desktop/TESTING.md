@@ -1,4 +1,4 @@
-# SonoForge Studio 0.9.1 - Guide de test Windows
+# SonoForge Studio 0.10.0 - Guide de test Windows
 
 ## Deplacement de la fenetre 0.8.2
 
