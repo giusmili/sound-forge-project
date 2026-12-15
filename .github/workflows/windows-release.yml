@@ -22,8 +22,8 @@ jobs:
       - name: Locate executable
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path build -Filter "SonoForge.exe" -Recurse | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
-          if (-not $exe) { throw "SonoForge.exe not found" }
+          $exe = Get-ChildItem -Path build -Filter "SonoForge Studio.exe" -Recurse | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+          if (-not $exe) { throw "SonoForge Studio.exe not found" }
           Copy-Item $exe.FullName "$env:GITHUB_WORKSPACE\SonoForge.exe"
       - name: Import code-signing certificate
         if: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 != '' && secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}

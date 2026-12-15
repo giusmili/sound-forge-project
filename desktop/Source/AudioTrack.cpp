@@ -1,10 +1,13 @@
 #include "AudioTrack.h"
 
+#include <cmath>
+
 AudioTrack::AudioTrack(
     juce::File sourceFile,
     juce::String trackName,
     std::unique_ptr<juce::AudioFormatReaderSource> source,
-    const double sourceSampleRate
+    const double sourceSampleRate,
+    juce::TimeSliceThread& readAheadThread
 )
     : file(std::move(sourceFile)),
       name(std::move(trackName)),
@@ -13,8 +16,12 @@ AudioTrack::AudioTrack(
     transport.setSource(
         readerSource.get(),
         32768,
-        nullptr,
+        &readAheadThread,
         sourceSampleRate
+    );
+
+    sourceEndSeconds.store(
+        transport.getLengthInSeconds()
     );
 }
 
@@ -30,6 +37,7 @@ void AudioTrack::prepareToPlay(
 )
 {
     transport.prepareToPlay(samplesPerBlockExpected, sampleRate);
+    effects.prepare(sampleRate);
 }
 
 void AudioTrack::releaseResources()
@@ -45,14 +53,67 @@ void AudioTrack::getNextAudioBlock(
 
     if (muted.load() || soloMuted.load())
     {
+        peakLevel.store(0.0f);
         bufferToFill.clearActiveBufferRegion();
-        peakLeft.store(0.0f);
-        peakRight.store(0.0f);
+
+        // Drop any reverb/delay tail so it does not replay on unmute.
+        if (! effectsSilenced)
+        {
+            effects.reset();
+            effectsSilenced = true;
+        }
+
         return;
     }
 
-    const auto currentGain = juce::jmax(0.0f, gain.load());
-    const auto currentPan = juce::jlimit(-1.0f, 1.0f, pan.load());
+    effectsSilenced = false;
+
+    // Inserts run before the fader and pan so the wet signal follows them.
+    effects.process(
+        *bufferToFill.buffer,
+        bufferToFill.startSample,
+        bufferToFill.numSamples
+    );
+
+    applyGainAndPan(
+        *bufferToFill.buffer,
+        bufferToFill.startSample,
+        bufferToFill.numSamples,
+        gain.load(),
+        pan.load()
+    );
+
+    float peak = 0.0f;
+
+    for (int channel = 0;
+         channel < bufferToFill.buffer->getNumChannels();
+         ++channel)
+    {
+        peak = juce::jmax(
+            peak,
+            bufferToFill.buffer->getMagnitude(
+                channel,
+                bufferToFill.startSample,
+                bufferToFill.numSamples
+            )
+        );
+    }
+
+    peakLevel.store(
+        juce::jlimit(0.0f, 1.5f, peak)
+    );
+}
+
+void AudioTrack::applyGainAndPan(
+    juce::AudioBuffer<float>& buffer,
+    const int startSample,
+    const int numSamples,
+    const float gain,
+    const float pan
+)
+{
+    const auto currentGain = juce::jmax(0.0f, gain);
+    const auto currentPan = juce::jlimit(-1.0f, 1.0f, pan);
 
     auto leftGain = currentGain;
     auto rightGain = currentGain;
@@ -62,73 +123,61 @@ void AudioTrack::getNextAudioBlock(
     else if (currentPan > 0.0f)
         leftGain *= 1.0f - currentPan;
 
-    if (bufferToFill.buffer->getNumChannels() > 0)
+    if (buffer.getNumChannels() > 0)
+        buffer.applyGain(0, startSample, numSamples, leftGain);
+
+    if (buffer.getNumChannels() > 1)
+        buffer.applyGain(1, startSample, numSamples, rightGain);
+
+    for (int channel = 2; channel < buffer.getNumChannels(); ++channel)
+        buffer.applyGain(channel, startSample, numSamples, currentGain);
+}
+
+void AudioTrack::syncToProjectPosition(
+    const double projectPositionSeconds,
+    const bool projectPlaying
+)
+{
+    const auto clipLocalPosition =
+        projectPositionSeconds - startOffsetSeconds.load();
+
+    const auto clipDuration = getClipDurationSeconds();
+    const auto sourceStart = sourceStartSeconds.load();
+    const auto sourceEnd = sourceEndSeconds.load();
+
+    if (clipLocalPosition < 0.0
+        || clipLocalPosition >= clipDuration)
     {
-        bufferToFill.buffer->applyGain(
-            0,
-            bufferToFill.startSample,
-            bufferToFill.numSamples,
-            leftGain
+        if (transport.isPlaying())
+            transport.stop();
+
+        transport.setPosition(
+            clipLocalPosition < 0.0
+                ? sourceStart
+                : sourceEnd
         );
+
+        return;
     }
 
-    if (bufferToFill.buffer->getNumChannels() > 1)
+    const auto sourcePosition =
+        sourceStart + clipLocalPosition;
+
+    const auto currentPosition =
+        transport.getCurrentPosition();
+
+    if (std::abs(currentPosition - sourcePosition) > 0.05)
+        transport.setPosition(sourcePosition);
+
+    if (projectPlaying)
     {
-        bufferToFill.buffer->applyGain(
-            1,
-            bufferToFill.startSample,
-            bufferToFill.numSamples,
-            rightGain
-        );
+        if (! transport.isPlaying())
+            transport.start();
     }
-
-    const auto leftPeak = bufferToFill.buffer->getNumChannels() > 0
-        ? bufferToFill.buffer->getMagnitude(0, bufferToFill.startSample, bufferToFill.numSamples)
-        : 0.0f;
-    const auto rightPeak = bufferToFill.buffer->getNumChannels() > 1
-        ? bufferToFill.buffer->getMagnitude(1, bufferToFill.startSample, bufferToFill.numSamples)
-        : leftPeak;
-    peakLeft.store(juce::jlimit(0.0f, 1.0f, leftPeak));
-    peakRight.store(juce::jlimit(0.0f, 1.0f, rightPeak));
-
-    for (int channel = 2;
-         channel < bufferToFill.buffer->getNumChannels();
-         ++channel)
+    else if (transport.isPlaying())
     {
-        bufferToFill.buffer->applyGain(
-            channel,
-            bufferToFill.startSample,
-            bufferToFill.numSamples,
-            currentGain
-        );
+        transport.stop();
     }
-}
-
-void AudioTrack::play()
-{
-    if (getLengthSeconds() > 0.0
-        && getPositionSeconds() < getLengthSeconds())
-    {
-        transport.start();
-    }
-}
-
-void AudioTrack::pause()
-{
-    transport.stop();
-}
-
-void AudioTrack::stop()
-{
-    transport.stop();
-    transport.setPosition(0.0);
-}
-
-void AudioTrack::setPositionSeconds(const double seconds)
-{
-    transport.setPosition(
-        juce::jlimit(0.0, getLengthSeconds(), seconds)
-    );
 }
 
 void AudioTrack::setGain(const float newGain)
@@ -156,6 +205,36 @@ void AudioTrack::setSoloMuted(const bool shouldBeSoloMuted)
     soloMuted.store(shouldBeSoloMuted);
 }
 
+void AudioTrack::setStartOffsetSeconds(const double seconds)
+{
+    startOffsetSeconds.store(
+        juce::jlimit(0.0, 36000.0, seconds)
+    );
+}
+
+void AudioTrack::setSourceRange(
+    const double startSeconds,
+    const double endSeconds
+)
+{
+    const auto sourceLength = getLengthSeconds();
+
+    const auto safeStart = juce::jlimit(
+        0.0,
+        sourceLength,
+        startSeconds
+    );
+
+    const auto safeEnd = juce::jlimit(
+        safeStart,
+        sourceLength,
+        endSeconds
+    );
+
+    sourceStartSeconds.store(safeStart);
+    sourceEndSeconds.store(safeEnd);
+}
+
 float AudioTrack::getGain() const noexcept
 {
     return gain.load();
@@ -164,6 +243,11 @@ float AudioTrack::getGain() const noexcept
 float AudioTrack::getPan() const noexcept
 {
     return pan.load();
+}
+
+float AudioTrack::getPeakLevel() const noexcept
+{
+    return peakLevel.load();
 }
 
 bool AudioTrack::isMuted() const noexcept
@@ -181,16 +265,6 @@ bool AudioTrack::isPlaying() const
     return transport.isPlaying();
 }
 
-float AudioTrack::getPeakLeft() const noexcept
-{
-    return peakLeft.load();
-}
-
-float AudioTrack::getPeakRight() const noexcept
-{
-    return peakRight.load();
-}
-
 double AudioTrack::getPositionSeconds() const
 {
     return transport.getCurrentPosition();
@@ -201,6 +275,36 @@ double AudioTrack::getLengthSeconds() const
     return transport.getLengthInSeconds();
 }
 
+double AudioTrack::getStartOffsetSeconds() const noexcept
+{
+    return startOffsetSeconds.load();
+}
+
+double AudioTrack::getSourceStartSeconds() const noexcept
+{
+    return sourceStartSeconds.load();
+}
+
+double AudioTrack::getSourceEndSeconds() const noexcept
+{
+    return sourceEndSeconds.load();
+}
+
+double AudioTrack::getClipDurationSeconds() const noexcept
+{
+    return juce::jmax(
+        0.0,
+        sourceEndSeconds.load()
+            - sourceStartSeconds.load()
+    );
+}
+
+double AudioTrack::getProjectEndSeconds() const noexcept
+{
+    return getStartOffsetSeconds()
+        + getClipDurationSeconds();
+}
+
 const juce::String& AudioTrack::getName() const noexcept
 {
     return name;
@@ -209,4 +313,14 @@ const juce::String& AudioTrack::getName() const noexcept
 const juce::File& AudioTrack::getSourceFile() const noexcept
 {
     return file;
+}
+
+TrackEffects& AudioTrack::getEffects() noexcept
+{
+    return effects;
+}
+
+const TrackEffects& AudioTrack::getEffects() const noexcept
+{
+    return effects;
 }
