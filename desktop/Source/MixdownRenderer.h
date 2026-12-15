@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "AudioEngine.h"
+#include "MidiInstrumentTrack.h"
+#include "PluginHost.h"
 
 struct MixdownOptions
 {
@@ -38,6 +40,22 @@ struct MixdownResult
     float peak = 0.0f;
     // Samples that exceeded 0 dBFS and were clipped by the file format.
     juce::int64 clippedSamples = 0;
+    // Non-fatal problems, e.g. a plugin that could not be loaded.
+    juce::StringArray warnings;
+};
+
+// Everything the offline render needs beyond the audio files: the MIDI tracks
+// and the plugin instances. Plugins are created on the message thread (many
+// VST3s insist on it) and then used from the render thread; the instances are
+// separate from the live ones, so playback is never disturbed.
+struct MixdownOffline
+{
+    // One entry per audio track state (same index); null = no plugin.
+    std::vector<std::unique_ptr<PluginSlot>> audioInserts;
+    // Audible MIDI tracks only.
+    std::vector<std::unique_ptr<MidiInstrumentTrack>> midiTracks;
+    std::vector<AudioEngine::MidiTrackState> midiStates;
+    juce::StringArray problems;
 };
 
 // Offline bounce of the audio tracks, independent of the audio device: it
@@ -50,17 +68,27 @@ public:
     // Called regularly with the completed fraction (0..1); return false to cancel.
     using ProgressCallback = std::function<bool(double)>;
 
+    // Message thread: builds the plugin instances and offline MIDI tracks.
+    [[nodiscard]] static MixdownOffline prepareOffline(
+        PluginHost& host,
+        const std::vector<AudioEngine::TrackState>& tracks,
+        const std::vector<AudioEngine::MidiTrackState>& midiTracks
+    );
+
+    // `offline` is optional: without it only the plain audio tracks render.
     [[nodiscard]] static MixdownResult render(
         juce::AudioFormatManager& formatManager,
         const std::vector<AudioEngine::TrackState>& tracks,
         const MixdownOptions& options,
-        const ProgressCallback& progress = {}
+        const ProgressCallback& progress = {},
+        MixdownOffline* offline = nullptr
     );
 
     // Length of the file render() would produce, 0 when nothing is audible.
     [[nodiscard]] static double calculateLengthSeconds(
         const std::vector<AudioEngine::TrackState>& tracks,
-        const MixdownOptions& options
+        const MixdownOptions& options,
+        const std::vector<AudioEngine::MidiTrackState>& midiTracks = {}
     );
 
     [[nodiscard]] static juce::String getFileExtension(
@@ -79,6 +107,7 @@ private:
         juce::AudioFormatWriter* writer,
         const ProgressCallback& progress,
         double progressStart,
-        double progressSpan
+        double progressSpan,
+        MixdownOffline* offline
     );
 };

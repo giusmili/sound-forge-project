@@ -134,6 +134,64 @@ float at(const juce::AudioBuffer<float>& buffer, const int channel, const double
     return buffer.getSample(channel, static_cast<int>(seconds * rate));
 }
 
+void testMidiTrackIsRendered()
+{
+    Fixture fixture;
+    PluginHost host;
+
+    // One note (A4) from 0.5 s to 1.0 s, clip placed at 1.0 s in the project.
+    auto clip = std::make_shared<MidiClip>();
+    clip->name = "test";
+    clip->offsetSeconds = 1.0;
+    clip->sequence.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f).withTimeStamp(0.5));
+    clip->sequence.addEvent(juce::MidiMessage::noteOff(1, 69).withTimeStamp(1.0));
+    clip->finalise();
+
+    AudioEngine::MidiTrackState midi;
+    midi.name = "Piano";
+    midi.gain = 0.8f;
+    midi.clip = clip;
+
+    AudioEngine::MidiTrackState muted = midi;
+    muted.muted = true;
+
+    const std::vector<AudioEngine::TrackState> noAudio;
+    const auto options = makeOptions(fixture, "midi.wav");
+
+    require(MixdownRenderer::calculateLengthSeconds(noAudio, options, { muted }) == 0.0,
+            "A muted MIDI track must not be exported");
+    require(MixdownRenderer::calculateLengthSeconds(noAudio, options, { midi }) > 2.0,
+            "MIDI clip length plus release tail");
+
+    for (const bool normalise : { false, true })
+    {
+        auto passOptions = options;
+        passOptions.normalise = normalise;
+
+        auto offline = MixdownRenderer::prepareOffline(host, noAudio, { midi });
+        require(offline.problems.isEmpty(), "No plugin problems expected");
+
+        const auto result = MixdownRenderer::render(
+            fixture.formatManager, noAudio, passOptions, {}, &offline);
+        require(result.status.wasOk(),
+                "MIDI render failed: " + result.status.getErrorMessage().toStdString());
+
+        const auto out = fixture.read(passOptions.outputFile);
+
+        const auto peakBetween = [&](const double from, const double to)
+        {
+            return out.getMagnitude(
+                0,
+                static_cast<int>(from * 48000.0),
+                static_cast<int>((to - from) * 48000.0));
+        };
+
+        require(peakBetween(0.0, 1.45) < 0.0001f, "Silence before the note");
+        require(peakBetween(1.5, 2.0) > 0.01f, "The note sounds from 1.5 s");
+        require(peakBetween(4.0, 4.4) < 0.001f, "The note has died out in the tail");
+    }
+}
+
 void testSingleClipRoundTrip()
 {
     Fixture fixture;
@@ -395,6 +453,7 @@ int main()
     const TestCase tests[] =
     {
         { "single clip round trip", testSingleClipRoundTrip },
+        { "MIDI track render", testMidiTrackIsRendered },
         { "offset, gain, pan, mute, master", testOffsetGainPanMuteAndMaster },
         { "solo", testSoloOnlyRendersSoloedClips },
         { "trimmed clip source range", testTrimmedClipUsesTheRightSourceRange },

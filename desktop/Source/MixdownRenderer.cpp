@@ -47,8 +47,91 @@ struct Voice
     float gain = 1.0f;
     float pan = 0.0f;
     bool hasEffects = false;
+    PluginSlot* insert = nullptr;
 };
+
+[[nodiscard]] bool isMidiTrackAudible(const AudioEngine::MidiTrackState& state)
+{
+    return ! state.muted && state.clip != nullptr && state.clip->noteCount > 0;
+}
+
+[[nodiscard]] bool isPluginActive(const PluginState& state)
+{
+    return ! state.isEmpty() && ! state.bypassed;
+}
 } // namespace
+
+MixdownOffline MixdownRenderer::prepareOffline(
+    PluginHost& host,
+    const std::vector<AudioEngine::TrackState>& tracks,
+    const std::vector<AudioEngine::MidiTrackState>& midiTracks
+)
+{
+    MixdownOffline offline;
+    offline.midiStates = midiTracks;
+
+    offline.audioInserts.resize(tracks.size());
+
+    for (size_t index = 0; index < tracks.size(); ++index)
+    {
+        if (! isPluginActive(tracks[index].pluginInsert))
+            continue;
+
+        auto slot = std::make_unique<PluginSlot>(PluginSlot::Role::effect);
+        const auto result = slot->restore(host, tracks[index].pluginInsert);
+
+        if (result.failed())
+        {
+            offline.problems.add(
+                tracks[index].sourceFile.getFileNameWithoutExtension()
+                + " : " + result.getErrorMessage()
+            );
+            continue;
+        }
+
+        offline.audioInserts[index] = std::move(slot);
+    }
+
+    for (const auto& state : midiTracks)
+    {
+        if (! isMidiTrackAudible(state))
+            continue;
+
+        auto track = std::make_unique<MidiInstrumentTrack>(state.name);
+        track->setGain(state.gain);
+        track->getEffects().apply(state.effects);
+        track->setClip(state.clip);
+
+        if (isPluginActive(state.pluginInstrument))
+        {
+            const auto result = track->getInstrumentPlugin().restore(host, state.pluginInstrument);
+
+            if (result.failed())
+            {
+                offline.problems.add(
+                    state.name + " : " + result.getErrorMessage()
+                    + " (rendu avec le Basic Synth)"
+                );
+                track->getInstrumentPlugin().clear();
+            }
+        }
+
+        if (isPluginActive(state.pluginInsert))
+        {
+            const auto result = track->getInsertPlugin().restore(host, state.pluginInsert);
+
+            if (result.failed())
+            {
+                offline.problems.add(state.name + " : " + result.getErrorMessage());
+                track->getInsertPlugin().clear();
+            }
+        }
+
+        offline.midiTracks.push_back(std::move(track));
+    }
+
+    return offline;
+}
 
 juce::String MixdownRenderer::getFileExtension(
     const MixdownOptions::Format format
@@ -92,7 +175,8 @@ juce::String MixdownRenderer::getFormatDescription(
 
 double MixdownRenderer::calculateLengthSeconds(
     const std::vector<AudioEngine::TrackState>& tracks,
-    const MixdownOptions& options
+    const MixdownOptions& options,
+    const std::vector<AudioEngine::MidiTrackState>& midiTracks
 )
 {
     const auto anySolo = hasSolo(tracks);
@@ -111,7 +195,20 @@ double MixdownRenderer::calculateLengthSeconds(
                 + (state.sourceEndSeconds - state.sourceStartSeconds)
         );
 
-        anyEffect = anyEffect || state.effects.hasActiveEffect();
+        anyEffect = anyEffect
+            || state.effects.hasActiveEffect()
+            || isPluginActive(state.pluginInsert);
+    }
+
+    for (const auto& state : midiTracks)
+    {
+        if (! isMidiTrackAudible(state))
+            continue;
+
+        end = juce::jmax(end, state.clip->getEndSeconds());
+
+        // Released notes and plugin tails need room to ring out.
+        anyEffect = true;
     }
 
     if (end <= 0.0)
@@ -131,18 +228,23 @@ MixdownResult MixdownRenderer::runPass(
     juce::AudioFormatWriter* writer,
     const ProgressCallback& progress,
     const double progressStart,
-    const double progressSpan
+    const double progressSpan,
+    MixdownOffline* offline
 )
 {
     MixdownResult result;
+    static const std::vector<AudioEngine::MidiTrackState> noMidiStates;
+    const auto& midiStates = offline != nullptr ? offline->midiStates : noMidiStates;
 
     const auto sampleRate = options.sampleRate;
     const auto anySolo = hasSolo(tracks);
 
     std::vector<std::unique_ptr<Voice>> voices;
 
-    for (const auto& state : tracks)
+    for (size_t trackIndex = 0; trackIndex < tracks.size(); ++trackIndex)
     {
+        const auto& state = tracks[trackIndex];
+
         if (! isTrackAudible(state, anySolo))
             continue;
 
@@ -183,6 +285,15 @@ MixdownResult MixdownRenderer::runPass(
         voice->effects.prepare(sampleRate);
         voice->hasEffects = state.effects.hasActiveEffect();
 
+        if (offline != nullptr
+            && trackIndex < offline->audioInserts.size()
+            && offline->audioInserts[trackIndex] != nullptr)
+        {
+            voice->insert = offline->audioInserts[trackIndex].get();
+            voice->insert->prepare(sampleRate, blockSize);
+            voice->hasEffects = true;
+        }
+
         voice->startSample = static_cast<juce::int64>(
             std::llround(state.startOffsetSeconds * sampleRate)
         );
@@ -199,7 +310,7 @@ MixdownResult MixdownRenderer::runPass(
     }
 
     const auto totalSamples = static_cast<juce::int64>(
-        std::llround(calculateLengthSeconds(tracks, options) * sampleRate)
+        std::llround(calculateLengthSeconds(tracks, options, midiStates) * sampleRate)
     );
 
     result.durationSeconds =
@@ -211,6 +322,13 @@ MixdownResult MixdownRenderer::runPass(
     juce::AudioBuffer<float> mix(2, blockSize);
     juce::AudioBuffer<float> voiceBuffer(2, blockSize);
     juce::AudioBuffer<float> readBuffer(2, blockSize);
+    juce::AudioBuffer<float> midiBuffer(2, blockSize);
+
+    if (offline != nullptr)
+    {
+        for (auto& track : offline->midiTracks)
+            track->prepareToPlay(blockSize, sampleRate);
+    }
 
     float peak = 0.0f;
 
@@ -262,6 +380,9 @@ MixdownResult MixdownRenderer::runPass(
 
             voice->effects.process(voiceBuffer, 0, count);
 
+            if (voice->insert != nullptr)
+                voice->insert->process(voiceBuffer, 0, count);
+
             AudioTrack::applyGainAndPan(
                 voiceBuffer,
                 0,
@@ -272,6 +393,23 @@ MixdownResult MixdownRenderer::runPass(
 
             for (int channel = 0; channel < 2; ++channel)
                 mix.addFrom(channel, 0, voiceBuffer, channel, 0, count);
+        }
+
+        if (offline != nullptr)
+        {
+            const auto seconds = static_cast<double>(position) / sampleRate;
+
+            for (auto& track : offline->midiTracks)
+            {
+                track->syncToProjectPosition(seconds, true);
+                midiBuffer.clear();
+
+                juce::AudioSourceChannelInfo info(&midiBuffer, 0, count);
+                track->getNextAudioBlock(info);
+
+                for (int channel = 0; channel < 2; ++channel)
+                    mix.addFrom(channel, 0, midiBuffer, channel, 0, count);
+            }
         }
 
         mix.applyGain(0, count, masterGain);
@@ -322,10 +460,13 @@ MixdownResult MixdownRenderer::render(
     juce::AudioFormatManager& formatManager,
     const std::vector<AudioEngine::TrackState>& tracks,
     const MixdownOptions& options,
-    const ProgressCallback& progress
+    const ProgressCallback& progress,
+    MixdownOffline* offline
 )
 {
     MixdownResult failure;
+    static const std::vector<AudioEngine::MidiTrackState> noMidiStates;
+    const auto& midiStates = offline != nullptr ? offline->midiStates : noMidiStates;
 
     if (options.outputFile.getFullPathName().isEmpty()
         || options.sampleRate < 8000.0)
@@ -334,10 +475,10 @@ MixdownResult MixdownRenderer::render(
         return failure;
     }
 
-    if (calculateLengthSeconds(tracks, options) <= 0.0)
+    if (calculateLengthSeconds(tracks, options, midiStates) <= 0.0)
     {
         failure.status = juce::Result::fail(
-            "Rien a exporter : aucune piste audio audible."
+            "Rien a exporter : aucune piste audible."
         );
         return failure;
     }
@@ -357,7 +498,8 @@ MixdownResult MixdownRenderer::render(
             nullptr,
             progress,
             0.0,
-            0.4
+            0.4,
+            offline
         );
 
         if (analysis.cancelled || analysis.status.failed())
@@ -457,8 +599,12 @@ MixdownResult MixdownRenderer::render(
         writer.get(),
         progress,
         writeStart,
-        writeSpan
+        writeSpan,
+        offline
     );
+
+    if (offline != nullptr)
+        result.warnings = offline->problems;
 
     // Close the writer so the file is complete before it is moved.
     writer.reset();

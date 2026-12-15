@@ -38,7 +38,7 @@ Chaque tranche du mixer a un bouton **VST** :
 
 Les plugins et leur etat (presets, reglages) sont enregistres dans le fichier projet `.sfs`. Si un plugin est introuvable a l'ouverture, la piste reste muette pour cet emplacement mais sa reference est conservee et reecrite a l'enregistrement.
 
-Limites connues de cette version : les plugins ne sont pas rendus par l'export Mixdown, l'automation de leurs parametres n'existe pas, et les modifications de leurs reglages ne sont pas annulables (Annuler/Retablir conserve l'instance chargee).
+Limites connues de cette version : l'automation de leurs parametres n'existe pas, et les modifications de leurs reglages ne sont pas annulables (Annuler/Retablir conserve l'instance chargee).
 
 ## Import de fichiers MIDI (0.10)
 
@@ -50,7 +50,11 @@ Limites connues de cette version : les plugins ne sont pas rendus par l'export M
 - Les changements de tempo du fichier sont convertis en secondes : le clip garde le rythme d'origine, quel que soit le BPM du projet.
 - Le clip est enregistre dans le fichier projet `.sfs` (Annuler / Retablir fonctionnent).
 
-Limites : pas encore d'edition des notes ni de deplacement du clip a la souris, le canal 10 (batterie GM) est joue comme un instrument melodique, un saut du curseur au milieu d'une note ne la rejoue pas, et l'export Mixdown ne rend pas encore les pistes MIDI.
+Limites : pas encore d'edition des notes ni de deplacement du clip a la souris, le canal 10 (batterie GM) est joue comme un instrument melodique, un saut du curseur au milieu d'une note ne la rejoue pas.
+
+## Export du mixage avec MIDI et plugins
+
+L'export Mixdown rend aussi les pistes MIDI (Basic Synth ou instrument VST3) et les inserts VST3 des pistes audio. Les plugins sont recharges en copies separees avec leur etat : la lecture en cours n'est pas perturbee. Une queue de 3 secondes laisse sonner les fins de notes et de reverb. Un plugin introuvable est signale dans le message de fin d'export (la piste MIDI concernee est alors rendue avec le Basic Synth). Une piste MIDI en Mute n'est pas exportee.
 
 ## Effets audio
 

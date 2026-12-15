@@ -985,6 +985,7 @@ public:
         juce::AudioFormatManager& manager,
         std::vector<AudioEngine::TrackState> trackStates,
         MixdownOptions exportOptions,
+        std::unique_ptr<MixdownOffline> offlineData,
         std::function<void(const MixdownResult&)> onFinished
     )
         : juce::ThreadWithProgressWindow(
@@ -997,6 +998,7 @@ public:
           formatManager(manager),
           tracks(std::move(trackStates)),
           options(std::move(exportOptions)),
+          offline(std::move(offlineData)),
           finished(std::move(onFinished))
     {
     }
@@ -1011,7 +1013,8 @@ public:
             {
                 setProgress(fraction);
                 return ! threadShouldExit();
-            }
+            },
+            offline.get()
         );
     }
 
@@ -1033,6 +1036,8 @@ private:
     juce::AudioFormatManager& formatManager;
     std::vector<AudioEngine::TrackState> tracks;
     MixdownOptions options;
+    // Holds plugin instances: destroyed with the job, on the message thread.
+    std::unique_ptr<MixdownOffline> offline;
     std::function<void(const MixdownResult&)> finished;
     MixdownResult result;
 };
@@ -1081,6 +1086,12 @@ void showExportResult(
                    "Baissez le volume Master ou activez la normalisation.";
     }
 
+    if (! result.warnings.isEmpty())
+    {
+        message << "\n\nAttention :\n- "
+                << result.warnings.joinIntoString("\n- ");
+    }
+
     AppServices::log("Export done: " + options.outputFile.getFullPathName());
 
     const auto file = options.outputFile;
@@ -1124,22 +1135,23 @@ void MainComponent::exportMix()
     audioEngine.pause();
 
     const auto tracks = audioEngine.captureTrackStates();
+    const auto midiTracks = audioEngine.captureMidiTrackStates();
 
     MixdownOptions probe;
     probe.masterGain = audioEngine.getMasterGain();
 
     const auto length =
-        MixdownRenderer::calculateLengthSeconds(tracks, probe);
+        MixdownRenderer::calculateLengthSeconds(tracks, probe, midiTracks);
 
     if (length <= 0.0)
     {
         juce::String reason =
-            "Rien a exporter : le mixage ne contient aucune piste audio audible.";
+            "Rien a exporter : le mixage ne contient aucune piste audible.";
 
-        if (! audioEngine.getMidiTrackPointers().empty())
+        if (! midiTracks.empty())
         {
-            reason += "\nLes pistes MIDI / Instrument ne sont pas encore "
-                      "exportees : elles n'ont pas de clips.";
+            reason += "\nUne piste MIDI / Instrument sans clip, ou en Mute, "
+                      "ne produit aucun son.";
         }
 
         juce::AlertWindow::showMessageBoxAsync(
@@ -1152,23 +1164,8 @@ void MainComponent::exportMix()
 
     auto exportMessage =
         "Duree du mixage : " + formatTime(length)
-        + "\nLe mixage inclut les effets, le volume, le pan, "
-          "Mute/Solo et le Master.";
-
-    bool hostsPlugins = false;
-
-    for (const auto& state : tracks)
-        hostsPlugins = hostsPlugins || (! state.pluginInsert.isEmpty() && ! state.pluginInsert.bypassed);
-
-    for (auto* midiTrack : audioEngine.getMidiTrackPointers())
-        hostsPlugins = hostsPlugins || midiTrack->getInstrumentPlugin().isActive();
-
-    if (hostsPlugins)
-    {
-        exportMessage += "\n\nAttention : les plugins VST3 ne sont pas encore "
-                         "rendus par l'export. Les pistes concernees sortiront "
-                         "sans leur plugin.";
-    }
+        + "\nLe mixage inclut les pistes audio et MIDI, les plugins VST3, "
+          "les effets, le volume, le pan, Mute/Solo et le Master.";
 
     auto* window = new juce::AlertWindow(
         "Exporter le mixage",
@@ -1223,7 +1220,7 @@ void MainComponent::exportMix()
     window->enterModalState(
         true,
         juce::ModalCallbackFunction::create(
-            [safeThis, window, tracks, masterGain](const int result)
+            [safeThis, window, tracks, midiTracks, masterGain](const int result)
             {
                 if (result != 1 || safeThis == nullptr)
                     return;
@@ -1259,10 +1256,10 @@ void MainComponent::exportMix()
                 // Let the options window finish closing, and focus return to
                 // the main window, before the native save dialog appears.
                 juce::MessageManager::callAsync(
-                    [safeThis, tracks, options]
+                    [safeThis, tracks, midiTracks, options]
                     {
                         if (safeThis != nullptr)
-                            safeThis->chooseExportFile(tracks, options);
+                            safeThis->chooseExportFile(tracks, midiTracks, options);
                     }
                 );
             }
@@ -1273,6 +1270,7 @@ void MainComponent::exportMix()
 
 void MainComponent::chooseExportFile(
     std::vector<AudioEngine::TrackState> tracks,
+    std::vector<AudioEngine::MidiTrackState> midiTracks,
     MixdownOptions options
 )
 {
@@ -1309,7 +1307,7 @@ void MainComponent::chooseExportFile(
         juce::FileBrowserComponent::saveMode
             | juce::FileBrowserComponent::canSelectFiles
             | juce::FileBrowserComponent::warnAboutOverwriting,
-        [safeThis, tracks, options](const juce::FileChooser& chooser)
+        [safeThis, tracks, midiTracks, options](const juce::FileChooser& chooser)
         {
             if (safeThis == nullptr)
                 return;
@@ -1337,10 +1335,20 @@ void MainComponent::chooseExportFile(
                 + " Hz)"
             );
 
+            // Plugin instances are created here, on the message thread.
+            auto offline = std::make_unique<MixdownOffline>(
+                MixdownRenderer::prepareOffline(
+                    safeThis->audioEngine.getPluginHost(),
+                    tracks,
+                    midiTracks
+                )
+            );
+
             auto* job = new MixdownJob(
                 safeThis->audioEngine.getFormatManager(),
                 tracks,
                 exportOptions,
+                std::move(offline),
                 [exportOptions](const MixdownResult& result)
                 {
                     showExportResult(exportOptions, result);

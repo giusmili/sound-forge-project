@@ -59,6 +59,7 @@ private:
     void exportMix();
     void chooseExportFile(
         std::vector<AudioEngine::TrackState> tracks,
+        std::vector<AudioEngine::MidiTrackState> midiTracks,
         MixdownOptions options
     );
     [[nodiscard]] juce::File getExportDirectory() const;

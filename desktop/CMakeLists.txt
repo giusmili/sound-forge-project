@@ -111,6 +111,10 @@ if(BUILD_TESTING)
         Source/AudioTrack.h
         Source/PluginHost.cpp
         Source/PluginHost.h
+        Source/MidiClip.cpp
+        Source/MidiClip.h
+        Source/MidiInstrumentTrack.cpp
+        Source/MidiInstrumentTrack.h
         Source/AppServices.cpp
         Source/AppServices.h
         Tests/MixdownTests.cpp)
