@@ -105,7 +105,7 @@ Le rendu est fait hors ligne, plus vite que le temps reel, sans toucher a la lec
 
 Si le signal depasse 0 dBFS, l'export le signale (echantillons ecretes). Annuler pendant le rendu ne touche pas un fichier existant du meme nom.
 
-Limite : les pistes MIDI / Instrument ne sont pas exportees, car elles n'ont pas encore de clips (le piano roll arrive plus tard).
+Les pistes MIDI / Instrument avec un clip sont exportees (voir "Export du mixage avec MIDI et plugins").
 
 ## Fermeture et menus
 
